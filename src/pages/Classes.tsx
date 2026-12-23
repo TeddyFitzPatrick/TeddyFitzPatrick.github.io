@@ -2,12 +2,11 @@ import '../main.css'
 
 function Classes() {
     const classes: Record<string, string[]> = {
-        "Fall 2026 (Now)": [
-            "CSCI-652 (Distributed Systems)",
+        "Fall 2026": [
             "CSCI-631 (Foundations of Computer Vision)",
             "SWEN-261 (Introduction to Software Engineering)",
             "CSCI-472 (Historical & Current Computer Science)",
-            "COMM-253 (Communication)"
+            "COMM-142 (Introduction to Technical Communication)"
         ],
         "Spring/Summer 2026": [
             "*Studied abroad at the Universität Osnabrück in Germany",
@@ -62,7 +61,10 @@ function Classes() {
     }
     return <div className="flex flex-col p-6" id="classes">
         <p className="text-4xl text-white text-start w-full font-extrabold">
-            Coursework <span className="text-nowrap">(3.9 GPA)</span>
+            University Coursework
+        </p>
+        <p className="text-lg text-white text-start w-full font-bold">
+            RIT Graduate 2026 - 3.9 GPA
         </p>
         <div className="flex flex-wrap items-center gap-4 w-full h-auto">
             {Object.keys(classes).map((semester, index) =>
