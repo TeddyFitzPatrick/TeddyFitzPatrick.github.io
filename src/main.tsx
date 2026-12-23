@@ -7,7 +7,7 @@ import './main.css'
 import PageNotFound from './pages/PageNotFound.tsx';
 import Landing from './pages/Landing.tsx'
 import Chess from './util/chess/chess.tsx'
-import {Sliders} from './util/particleLife/particleLife.tsx';
+import {BackButton, Sliders} from './util/particleLife/particleLife.tsx';
 import ParticleLife from './util/particleLife/particleLife.tsx';
 
 import Game from './pages/Game.tsx';
@@ -36,7 +36,7 @@ function App(){
         <Routes>
             <Route path="/" element={<Landing/>}/>
             <Route path="/chess" element={<Chess/>}/>
-            <Route path="/plife" element={<><Sliders/><ParticleLife canvasClasses='h-screen'/></>}/> 
+            <Route path="/plife" element={<><BackButton/><Sliders/><ParticleLife canvasClasses='h-screen'/></>}/> 
             <Route path="/chat" element={<Chat/>}/>
             <Route path="/game" element={<Game/>}/>
             <Route path="/mandelbrot" element={<Mandelbrot/>}/>

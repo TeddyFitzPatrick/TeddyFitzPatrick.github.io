@@ -1,7 +1,8 @@
 import { Particle } from './particle.ts';
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { simulationVariables } from './simulationParams.ts';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Dices, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 // Canvas variables
 let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D;
@@ -117,66 +118,104 @@ function getRandomPosition(){
             getRandomNumber(Math.floor(canvas.height*0.4), Math.floor(canvas.height*0.6))];
 }
 
-type Slider = {name: string, variable: keyof typeof simulationVariables, minValue: number, maxValue: number, step?: number}
-function Slider({name, variable, minValue, maxValue, step=1}: Slider){
-    const initialValue = localStorage.getItem(variable) ?? simulationVariables[variable];
-    const [sliderValue, setSliderValue] = useState(+initialValue)
-    simulationVariables[variable] = +initialValue;
-    const changeVariable = (event: ChangeEvent<HTMLInputElement>): void => {
-        simulationVariables[variable] = +event.target.value;
-        setSliderValue(simulationVariables[variable]);
-        localStorage.setItem(variable, String(simulationVariables[variable]));
-    }
+type Variable = keyof typeof simulationVariables;
+type Setting = {
+    name: string,
+    hint: string,
+    variable: Variable,
+    min: number,
+    max: number,
+    step: number,
+    ends: [string, string],  // what the far left and far right mean
+    inverted?: boolean       // sliding right lowers the variable
+};
+const SETTINGS: Setting[] = [
+    {name: "Friction", hint: "How fast particles slow down", variable: "frictionCoefficient", min: 0, max: 0.2, step: 0.01, ends: ["slippery", "sticky"]},
+    {name: "Personal space", hint: "How far apart particles stay", variable: "minRadius", min: 1, max: 50, step: 1, ends: ["crowded", "roomy"]},
+    {name: "Size", hint: "How big each particle is", variable: "particleSize", min: 1, max: 10, step: 1, ends: ["tiny", "big"]},
+    // the variable is how fast old frames fade, so a low value means long trails
+    {name: "Trails", hint: "How long streaks linger", variable: "opacity", min: 0, max: 0.3, step: 0.01, ends: ["short", "endless"], inverted: true},
+];
+const DEFAULT_VARIABLES = {...simulationVariables};
 
-    return <>
-        <div className="flex flex-col text-white">
-            <div className="flex flex-row space-x-2">
-                <input onChange={changeVariable}
-                    type="range" 
-                    name={name} 
-                    min={minValue}
-                    value={sliderValue} 
-                    max={maxValue}
-                    step={step}/>
-                <label htmlFor={name}>
-                    {name} 
-                </label>
-            </div>
-            <label htmlFor={name}>
-                ({sliderValue})
-            </label>
-            
-        </div>
-    </>
+// Restore the visitor's saved settings
+function loadSettings(){
+    for (const {variable, min, max} of SETTINGS){
+        const saved = localStorage.getItem(variable);
+        if (saved === null || Number.isNaN(+saved)) continue;
+        simulationVariables[variable] = Math.min(max, Math.max(min, +saved));
+    }
+    return {...simulationVariables};
 }
 
 export function Sliders(){
-    return <>
-    <div className="fixed right-2 bottom-2 flex flex-col space-x-2">
-        <Slider name={"Friction Coefficient"} 
-            variable={"frictionCoefficient"} 
-            minValue={0} 
-            maxValue={0.2} 
-            step={0.01}/>
-        <Slider name={"Repulsion Distance"} 
-            variable={"minRadius"}
-            minValue={1} 
-            maxValue={50}/>
-        {/* <Slider name={"Max Distance"} 
-            variable={"maxRadius"} 
-            minValue={100} 
-            maxValue={500}/> */}
-        <Slider name={"Particle Radius"} 
-            variable={"particleSize"} 
-            minValue={1} 
-            maxValue={10}/>
-        <Slider name={"Opacity"} 
-            variable={"opacity"} 
-            minValue={0} 
-            maxValue={0.3} 
-            step={0.01}/>
+    const [values, setValues] = useState(loadSettings);
+    const [hint, setHint] = useState<string | null>(null);
+    // starts minimized on phones, where it would cover most of the particles
+    const [isOpen, setIsOpen] = useState(() => (localStorage.getItem("settingsOpen") ?? String(window.innerWidth >= 768)) === "true");
+
+    const changeSetting = (variable: Variable, value: number) => {
+        simulationVariables[variable] = value;
+        localStorage.setItem(variable, String(value));
+        setValues({...simulationVariables});
+    }
+    const reset = () => {
+        SETTINGS.forEach(({variable}) => localStorage.removeItem(variable));
+        Object.assign(simulationVariables, DEFAULT_VARIABLES);
+        setValues({...simulationVariables});
+    }
+    const toggleOpen = () => {
+        localStorage.setItem("settingsOpen", String(!isOpen));
+        setIsOpen(!isOpen);
+        setHint(null);
+    }
+    const toggleLabel = isOpen ? "Minimize settings" : "Show settings";
+
+    return <div onMouseLeave={() => setHint(null)}
+        className={`fixed right-1 bottom-1 z-10 flex flex-col gap-3 p-2 rounded-xl shadow-xl backdrop-blur-sm bg-black/75 font-roboto text-xs text-white ${isOpen ? "w-60" : ""}`}>
+        {isOpen && <>
+            <p className="h-4 text-center">{hint ?? "Drag to change the particles"}</p>
+            {SETTINGS.map((setting) => (
+                <SettingSlider key={setting.variable} setting={setting} value={values[setting.variable]}
+                    onChange={(value) => changeSetting(setting.variable, value)}
+                    onPoint={() => setHint(setting.hint)}/>
+            ))}
+        </>}
+        <div className="flex justify-between">
+            {isOpen && <button onClick={reset} className="flex items-center gap-1.5 px-1 hover:text-purple-400 hover:cursor-pointer transition">
+                <RotateCcw size={14}/> Reset
+            </button>}
+            <button onClick={toggleOpen} aria-label={toggleLabel} title={toggleLabel} aria-expanded={isOpen}
+                className="w-6 h-6 shrink-0 flex items-center justify-center hover:scale-110 hover:cursor-pointer">
+                {isOpen ? <ChevronDown size={18}/> : <SlidersHorizontal size={18}/>}
+            </button>
+        </div>
     </div>
-    </>
+}
+
+type SettingSliderProps = {setting: Setting, value: number, onChange: (value: number) => void, onPoint: () => void};
+function SettingSlider({setting, value, onChange, onPoint}: SettingSliderProps){
+    const {name, min, max, step, ends, inverted} = setting;
+    // inverting mirrors the value within its range; rounding hides floating point error
+    const flip = (x: number) => inverted ? +(min + max - x).toFixed(2) : x;
+    const position = flip(value);
+    const percent = 100 * (position - min) / (max - min);
+    // the thumb looks like the experience timeline dots; each browser engine needs its own selector
+    const webkitThumb = "[&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-3 [&::-webkit-slider-thumb]:border-solid [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-purple-400";
+    const firefoxThumb = "[&::-moz-range-thumb]:box-border [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-3 [&::-moz-range-thumb]:border-solid [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-purple-400";
+
+    return <label onMouseEnter={onPoint} className="block px-1">
+        <span className="font-bold">{name}</span>
+        <input type="range" min={min} max={max} step={step} value={position}
+            onChange={(event) => onChange(flip(+event.target.value))}
+            onFocus={onPoint}
+            style={{background: `linear-gradient(to right, var(--color-purple-400) ${percent}%, var(--color-slate-700) ${percent}%)`}}
+            className={`block w-full h-1.5 my-2 rounded-full appearance-none cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-white ${webkitThumb} ${firefoxThumb}`}/>
+        <span aria-hidden className="flex justify-between text-slate-300">
+            <span>{ends[0]}</span>
+            <span>{ends[1]}</span>
+        </span>
+    </label>
 }
 
 export default function ParticleLife({canvasClasses}: {canvasClasses?: string}){
@@ -237,13 +276,41 @@ export default function ParticleLife({canvasClasses}: {canvasClasses?: string}){
         };
     }, []);
 
-    return <div className="w-full h-full">
+    return <div className="w-full h-full font-roboto">
         <canvas ref={canvasRef}
             width={window.innerWidth}
             height={window.innerHeight}
             className={`${canvasClasses} w-full h-full bg-black`}/>
-        <InteractiveColorGrid forceMatrix={forceMatrix} setForceMatrix={setForceMatrix}/>
+        <div className="absolute left-1 bottom-1 flex items-end gap-1">
+            <InteractiveColorGrid forceMatrix={forceMatrix} setForceMatrix={setForceMatrix}/>
+            <IconButton label="Randomize forces" onClick={() => setForceMatrix(generateForceMatrix())} tooltipPosition="bottom-full mb-1">
+                <Dices size={18} className="transition group-hover:scale-110 group-active:rotate-45"/>
+            </IconButton>
+        </div>
     </div>
+}
+
+export function BackButton(){
+    const navigate = useNavigate();
+    // the first page of a visit has the key "default", so there is nothing to go back to
+    const isFirstPage = useLocation().key === "default";
+    return <div className="fixed left-1 top-1 z-10 font-roboto">
+        <IconButton label="Go back" onClick={() => isFirstPage ? navigate("/") : navigate(-1)} tooltipPosition="top-full mt-1">
+            <ArrowLeft size={18} className="transition group-hover:scale-110"/>
+        </IconButton>
+    </div>
+}
+
+// Tiny icon button that shows its label as a tooltip
+type IconButtonProps = {label: string, onClick: () => void, tooltipPosition: string, children: React.ReactNode};
+function IconButton({label, onClick, tooltipPosition, children}: IconButtonProps){
+    return <button onClick={onClick} aria-label={label}
+        className="group relative w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-white backdrop-blur-sm bg-black/60 shadow-xl hover:cursor-pointer touch-manipulation">
+        {children}
+        <span aria-hidden className={`absolute left-0 ${tooltipPosition} whitespace-nowrap rounded-lg bg-slate-900 px-2 py-1 text-xs pointer-events-none opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100`}>
+            {label}
+        </span>
+    </button>
 }
 
 function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: colorMatrix, setForceMatrix: Setter<colorMatrix>}){
@@ -307,7 +374,7 @@ function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: color
     return <>
     {/* Disable context menu popup on right click (for better force decreasing) */}
     <div onContextMenu={(event) => event.preventDefault()} onMouseLeave={() => setHovered(null)}
-        className="absolute left-1 bottom-1 hidden md:flex flex-col space-y-2 backdrop-blur-sm bg-black/60 p-2 rounded-xl shadow-xl">
+        className="hidden md:flex flex-col space-y-2 backdrop-blur-sm bg-black/60 p-2 rounded-xl shadow-xl">
         {/* plain-English readout; w-0 min-w-full stops the text from widening the panel */}
         {isOpen && <div className="w-0 min-w-full h-8 flex items-center justify-center text-center text-xs text-white">
             {hovered && hoveredForce !== undefined
