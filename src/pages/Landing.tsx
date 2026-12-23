@@ -6,6 +6,8 @@ import Hero from './Hero.tsx';
 import Experience from './Experience.tsx';
 
 const sections = ["home", "projects", "experience", "classes"];
+// shared by the nav and footer links
+const linkStyle = "hover:text-purple-400 hover:cursor-pointer transition";
 
 export default function Landing() {
     return <div className="space-y-14 flex flex-col items-center">
@@ -30,9 +32,9 @@ function scrollToSection(name: string){
 }
 
 function Nav(){
-    return <nav className="bg-white w-screen h-[5vh] sm:px-4 sm:py-4 flex flex-row justify-evenly z-100 fixed">
+    return <nav className="fixed top-0 inset-x-0 z-100 h-[5vh] min-h-10 sm:px-4 flex flex-row justify-evenly bg-black/60 backdrop-blur-sm border-b border-white/10">
         {sections.map((name) => <SectionButton name={name} key={name} popup={name === "home" ? "below" : undefined}
-            className="text-xl underline text-purple-800"/>)}
+            className={`text-xl text-white underline ${linkStyle}`}/>)}
     </nav>
 }
 
@@ -67,8 +69,6 @@ function SectionButton({name, className, popup}: {name: string, className: strin
 }
 
 function Footer(){
-    const linkStyle = "hover:text-purple-400 hover:cursor-pointer transition";
-
     return <footer className="w-full bg-slate-900 px-6 py-8 flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-white">
         <a href="https://github.com/TeddyFitzPatrick/TeddyFitzPatrick.github.io/blob/main/LICENSE.md" target="_blank" rel="noreferrer" className={linkStyle}>
             © {new Date().getFullYear()} Teddy FitzPatrick

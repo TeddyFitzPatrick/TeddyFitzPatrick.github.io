@@ -1,6 +1,7 @@
 import { Particle } from './particle.ts';
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { simulationVariables } from './simulationParams.ts';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 
 // Canvas variables
 let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D;
@@ -9,8 +10,10 @@ const FRAME_RATE = 50;
 // Particle life variables
 let particles: Particle[] = [];
 const COLORS: string[] = ["red", "orange", "yellow", "green", "blue", "purple"];
-const forceConstants = [-1.6, -1.2, -0.8, -0.4, 0, 0.4, 0.8, 1.2, 1.6];
-const FORCE_STEP = 0.4;
+// five strengths, with a matching description for each
+const forceConstants = [-1.6, -0.8, 0, 0.8, 1.6];
+const FORCE_LABELS = ["is very repulsed by", "is repulsed by", "is neutral toward", "is somewhat attracted to", "is very attracted to"];
+const FORCE_STEP = 0.8;
 
 export type colorMatrix = Map<string, Map<string, number>>;
 type Setter<T> = React.Dispatch<React.SetStateAction<T>>;
@@ -196,11 +199,19 @@ export default function ParticleLife({canvasClasses}: {canvasClasses?: string}){
         window.addEventListener("resize", function() {
             canvas.width = window.innerWidth;
             canvas.height = window.innerHeight;
+            // the particles bounce off their stored bounds, so update those too
+            for (const particle of particles){
+                particle.canvasWidth = canvas.width;
+                particle.canvasHeight = canvas.height;
+            }
         });
         // Apply a force on click
         canvas.addEventListener("click", function(event){
             let deltaX, deltaY, angle, xDir, yDir
-            const forceMagnitude = 10;
+            // grow the push with the canvas (e.g. when zoomed out) so particles travel a similar share of the screen.
+            // Smaller screens keep the base strength
+            const baseForce = 12, baseDiagonal = 1700;
+            const forceMagnitude = baseForce * Math.max(1, Math.hypot(canvas.width, canvas.height) / baseDiagonal);
             for (const particle of particles){
                 deltaX = event.clientX - particle.position[0];
                 deltaY = event.clientY - particle.position[1] + window.scrollY;
@@ -253,13 +264,20 @@ function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: color
     const step = FORCE_STEP;
     const min = forceConstants.at(0)!;
     const max = forceConstants.at(-1)!;
+    // the square being pointed at, explained in words above the grid
+    const [hovered, setHovered] = useState<{from: string, to: string} | null>(null);
+    const hoveredForce = hovered ? forceMatrix.get(hovered.from)?.get(hovered.to) : undefined;
+    const colorDot = (color: string) => (
+        <span style={{backgroundColor: color}} aria-label={color} className="inline-block w-3 h-3 rounded-full align-middle"/>
+    );
+
     const increaseForce = (colorKey: string, color: string) => {
         setForceMatrix(prevMatrix => {
             const updatedMatrix: colorMatrix = new Map(prevMatrix);
             const inner = new Map(updatedMatrix.get(colorKey)!); // clone inner map
             const force = inner.get(color)!;
             const updatedForce =
-                force + step > max ? min : parseFloat((force + step).toFixed(1));
+                Math.min(max, parseFloat((force + step).toFixed(1)));
             inner.set(color, updatedForce);
             updatedMatrix.set(colorKey, inner);
             return updatedMatrix
@@ -271,30 +289,49 @@ function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: color
             const inner = new Map(updatedMatrix.get(colorKey)!); // clone inner map
             const force = inner.get(color)!;
             const updatedForce =
-                force - step < min ? max : parseFloat((force - step).toFixed(1));
+                Math.max(min, parseFloat((force - step).toFixed(1)));
             inner.set(color, updatedForce);
             updatedMatrix.set(colorKey, inner);
             return updatedMatrix
         })
     }
 
+    // Minimize/maximize the grid, remembering the choice between visits
+    const [isOpen, setIsOpen] = useState(() => localStorage.getItem("colorGridOpen") !== "false");
+    const toggleOpen = () => {
+        localStorage.setItem("colorGridOpen", String(!isOpen));
+        setIsOpen(!isOpen);
+    }
+    const toggleLabel = isOpen ? "Minimize color grid" : "Show color grid";
+
     return <>
     {/* Disable context menu popup on right click (for better force decreasing) */}
-    <div onContextMenu={(event) => event.preventDefault()}
+    <div onContextMenu={(event) => event.preventDefault()} onMouseLeave={() => setHovered(null)}
         className="absolute left-1 bottom-1 hidden md:flex flex-col space-y-2 backdrop-blur-sm bg-black/60 p-2 rounded-xl shadow-xl">
-        {Array.from(forceMatrix.keys()).reverse().map((colorKey, topIndex) => {
+        {/* plain-English readout; w-0 min-w-full stops the text from widening the panel */}
+        {isOpen && <div className="w-0 min-w-full h-8 flex items-center justify-center text-center text-xs text-white">
+            {hovered && hoveredForce !== undefined
+                ? <p>{colorDot(hovered.from)} {FORCE_LABELS[forceConstants.indexOf(hoveredForce)]} {colorDot(hovered.to)}</p>
+                : <p>Left-click: more attraction<br/>Right-click: more repulsion</p>}
+        </div>}
+
+        {isOpen && Array.from(forceMatrix.keys()).reverse().map((colorKey, topIndex) => {
             return (
                 <div style={{backgroundColor: colorKey}} 
                     className="w-6 h-6 shrink-0 flex flex-row space-x-2 rounded-sm shadow-xl"
                     key={topIndex}>
-                    <div className="w-6 h-6 shrink-0"/> 
+                    <div className={`w-6 h-6 shrink-0 rounded-sm ${hovered?.from === colorKey ? "ring-2 ring-white" : ""}`}/>
                     {Array.from(forceMatrix.get(colorKey)!.keys()).map((color, bottomIndex) => {
                         const initialForce = forceMatrix.get(colorKey)!.get(color)!;
                         const bgColor = getForceShade(initialForce);
                         return <button onClick={() => increaseForce(colorKey, color)}
                             onContextMenu={() => decreaseForce(colorKey, color)}
+                            onMouseEnter={() => setHovered({from: colorKey, to: color})}
+                            onFocus={() => setHovered({from: colorKey, to: color})}
+                            onBlur={() => setHovered(null)}
+                            aria-label={`${colorKey} ${FORCE_LABELS[forceConstants.indexOf(initialForce)]} ${color}`}
                             style={{backgroundColor: bgColor}}
-                            className="w-6 h-6 shrink-0 hover:scale-110"
+                            className="w-6 h-6 shrink-0 hover:scale-110 hover:cursor-pointer"
                             key={bottomIndex}/>
                     })}
                 </div>
@@ -303,11 +340,14 @@ function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: color
 
         {/* Color labels on the bottom */}
         <div className="w-full flex space-x-2">
-            <div className="w-6 h-6 shrink-0"/> 
-            {Array.from(forceMatrix.keys()).map((color, index) => {
+            <button onClick={toggleOpen} aria-label={toggleLabel} title={toggleLabel}
+                className="w-6 h-6 shrink-0 flex items-center justify-center text-white hover:scale-110 hover:cursor-pointer">
+                {isOpen ? <ChevronDown size={18}/> : <ChevronUp size={18}/>}
+            </button>
+            {isOpen && Array.from(forceMatrix.keys()).map((color, index) => {
                 return (
                     <div style={{backgroundColor: color}}
-                        className="w-6 h-6 shrink-0 rounded-sm shadow-xl"
+                        className={`w-6 h-6 shrink-0 rounded-sm shadow-xl ${hovered?.to === color ? "ring-2 ring-white" : ""}`}
                         key={index}>
                     </div>
                 )

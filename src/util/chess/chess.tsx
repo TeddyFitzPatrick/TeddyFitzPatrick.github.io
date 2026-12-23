@@ -3,6 +3,7 @@ import { WaitFor, GET, UPDATE, REMOVE, database } from "./networking.js";
 
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { motion } from "motion/react";
 import { pieceImages, pieceMovements, Piece, Color } from "./consts.js";
 import { Move } from "./move.js";
 
@@ -105,20 +106,20 @@ function SelectGamemode({setSelected}: {setSelected: Setter<PageKey>}){
         setSelected("MultiplayerConfiguration");
     }
     return <>
+    {/* <!-- Back to Home, outside the card so it takes up no space inside it --> */}
+    <Link to="/">
+        <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.97 }} className="text-xl sm:text-4xl bg-blue-400 text-white shadow-2xl p-6 rounded-2xl absolute left-6 top-4">
+            Back to Home
+        </motion.button>
+    </Link>
     <div className="flex justify-evenly flex-col space-y-3 text-center items-center p-12 w-4/5 sm:w-1/2 h-3/4 min-h-fit sm:h-1/2 bg-white rounded-2xl shadow-2xl">
-        {/* <!-- Back to Home --> */}
-        <Link to="/">
-            <button className="text-xl sm:text-4xl bg-blue-400 text-white shadow-2xl p-6 rounded-2xl hover:scale-101 absolute left-6 top-4">
-                Back to Home
-            </button>
-        </Link>
-        <h1 className="text-4xl sm:text-5xl font-bold">Teddy Chess</h1>
-        <button onClick={startLocalGame} className="p-4 w-full h-1/2 rounded-2xl shadow-2xl text-3xl bg-black font-bold text-white hover:scale-101">
+        <h1 className="text-4xl sm:text-5xl font-bold text-black">Teddy Chess</h1>
+        <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.97 }} onClick={startLocalGame} className="p-4 w-full h-1/2 rounded-2xl shadow-2xl text-3xl bg-black font-bold text-white">
             LOCAL
-        </button>
-        <button onClick={gotoMultiplayerConfiguration} className="p-4 w-full h-1/2 rounded-2xl shadow-2xl text-3xl bg-black font-bold text-white hover:scale-101">
+        </motion.button>
+        <motion.button whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.97 }} onClick={gotoMultiplayerConfiguration} className="p-4 w-full h-1/2 rounded-2xl shadow-2xl text-3xl bg-black font-bold text-white">
             ONLINE
-        </button>
+        </motion.button>
     </div>
     </>
 }

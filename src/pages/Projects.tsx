@@ -1,4 +1,8 @@
 import { Link } from "react-router-dom";
+import { motion } from "motion/react";
+
+// a router Link that accepts motion's animation props
+const MotionLink = motion.create(Link);
 
 type ProjectForm = {
     location: string,
@@ -69,9 +73,11 @@ export default function Projects(){
 function Project({project}: {project: ProjectForm}){
     const icons: string[] = project.icons;
     return <>
-    <Link to={project.location} 
+    <MotionLink to={project.location}
+        whileHover={{ scale: 1.03 }}
+        whileTap={{ scale: 0.97 }}
         style={{ backgroundImage: `url(${project.url})` }}
-        className={`flex items-end overflow-hidden bg-cover rounded-lg h-96 hover:cursor-pointer hover:scale-101 shadow-xl shadow-purple-400`}>
+        className={`flex items-end overflow-hidden bg-cover rounded-lg h-96 hover:cursor-pointer shadow-xl shadow-purple-400`}>
         <div className="w-full px-8 py-4 overflow-hidden rounded-b-lg backdrop-blur-sm bg-black/60 dark:bg-gray-800/60">
             <h2 className="mt-4 text-xl font-semibold text-white capitalize">
                 {project.desc}
@@ -82,7 +88,7 @@ function Project({project}: {project: ProjectForm}){
                 )}
             </div>
         </div>
-    </Link>
+    </MotionLink>
     </>
 }
 

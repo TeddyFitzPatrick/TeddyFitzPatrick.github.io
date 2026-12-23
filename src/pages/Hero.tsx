@@ -14,7 +14,7 @@ export default function Hero(){
     </div>
 
     {/* Particle Backdrop */}
-    <div className="w-full h-[95vh] mt-[5vh]">
+    <div className="w-full h-screen">
         <ParticleLife/>
     </div>
 
