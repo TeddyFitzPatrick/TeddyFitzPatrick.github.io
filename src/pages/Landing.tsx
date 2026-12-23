@@ -32,13 +32,13 @@ function scrollToSection(name: string){
 }
 
 function Nav(){
-    return <nav className="fixed top-0 inset-x-0 z-100 h-[5vh] min-h-10 sm:px-4 flex flex-row justify-evenly bg-black/60 backdrop-blur-sm border-b border-white/10">
-        {sections.map((name) => <SectionButton name={name} key={name} popup={name === "home" ? "below" : undefined}
+    return <nav className="fixed top-0 inset-x-0 z-100 h-20 md:h-[5vh] md:min-h-10 sm:px-4 flex flex-row justify-evenly bg-black/60 backdrop-blur-sm border-b border-white/10">
+        {sections.map((name) => <SectionButton name={name} key={name} popup={name === "home"}
             className={`text-xl text-white underline ${linkStyle}`}/>)}
     </nav>
 }
 
-function SectionButton({name, className, popup}: {name: string, className: string, popup?: "above" | "below"}){
+function SectionButton({name, className, popup}: {name: string, className: string, popup?: boolean}){
     const [showPopup, setShowPopup] = useState(false);
     const timeout = useRef<number>(undefined);
 
@@ -61,24 +61,18 @@ function SectionButton({name, className, popup}: {name: string, className: strin
         <button onClick={handleClick} className={className}>
             {name}
         </button>
-        {popup && <span aria-hidden={!showPopup} className={`absolute whitespace-nowrap rounded-lg px-3 py-1 text-sm text-white shadow-lg pointer-events-none transition duration-200 ${popup === "below" ? "top-full mt-3 origin-top bg-slate-900" : "bottom-full mb-3 origin-bottom bg-slate-700"} ${showPopup ? "opacity-100 scale-100" : "opacity-0 scale-50"}`}>
-            <span className={`absolute left-1/2 -translate-x-1/2 w-2 h-2 rotate-45 ${popup === "below" ? "-top-1 bg-slate-900" : "-bottom-1 bg-slate-700"}`}></span>
+        {popup && <span aria-hidden={!showPopup} className={`absolute whitespace-nowrap rounded-lg px-3 py-1 text-sm text-white shadow-lg pointer-events-none transition duration-200 top-full mt-3 origin-top bg-slate-900 ${showPopup ? "opacity-100 scale-100" : "opacity-0 scale-50"}`}>
+            <span className="absolute left-1/2 -translate-x-1/2 -top-1 w-2 h-2 rotate-45 bg-slate-900"></span>
             already there
         </span>}
     </div>
 }
 
 function Footer(){
-    return <footer className="w-full bg-slate-900 px-6 py-8 flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-white">
+    return <footer className="w-full bg-slate-900 px-6 py-3 md:py-8 flex flex-col md:flex-row items-center justify-between gap-2 md:gap-4 text-sm text-white">
         <a href="https://github.com/TeddyFitzPatrick/TeddyFitzPatrick.github.io/blob/main/LICENSE.md" target="_blank" rel="noreferrer" className={linkStyle}>
             © {new Date().getFullYear()} Teddy FitzPatrick
         </a>
-        <div className="flex flex-wrap justify-center gap-4">
-            {sections.map((name) => (
-                <SectionButton name={name} key={name} popup={name === "classes" ? "above" : undefined}
-                    className={linkStyle}/>
-            ))}
-        </div>
         <div className="flex gap-4">
             <a href="https://github.com/TeddyFitzPatrick" target="_blank" rel="noreferrer" className={linkStyle}>
                 GitHub
