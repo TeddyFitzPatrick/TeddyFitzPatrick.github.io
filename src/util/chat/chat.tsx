@@ -1,45 +1,27 @@
-import {createClient, SupabaseClient} from '@supabase/supabase-js';
-import { useEffect, useState, useRef } from "react";
-import { type User} from "@supabase/supabase-js";
-import CreatePost from "./createPost";
-// animation
+import { type User, createClient, SupabaseClient } from '@supabase/supabase-js';
+import { useEffect, useState, useRef, type RefObject } from "react";
+
+// visual stuff and whatnot
 import { ParticlesBack } from "./particles";
 import { AnimatePresence, motion } from "motion/react";
-// dependency
+
+// turns links found in messages into react elements
 import Linkify from 'linkify-react';
-// pre-made components
-import { Upload, X} from "lucide-react";
-import * as React from "react";
-import { Button } from "@/components/ui/button";
-import {
-  FileUpload,
-  FileUploadDropzone,
-  FileUploadItem,
-  FileUploadItemDelete,
-  FileUploadItemMetadata,
-  FileUploadItemPreview,
-  FileUploadItemProgress,
-  FileUploadList,
-  type FileUploadProps,
-} from "@/components/ui/file-upload";
-import {
-  ResponsiveDialog,
-  ResponsiveDialogClose,
-  ResponsiveDialogContent,
-  ResponsiveDialogDescription,
-  ResponsiveDialogFooter,
-  ResponsiveDialogHeader,
-  ResponsiveDialogTitle,
-  ResponsiveDialogTrigger,
-} from "@/components/ui/responsive-dialog";
+
+// modular components I made (more or less windows that do things)
+import ImageUpload from './imageUpload';
+import CreatePost from "./createPost";
+// import EditProfile from './editProfile';
 
 // Type Definitions
-type Profile = { 
+export type Profile = { 
     username: string,
     pfp_path?: string
     pfpUrl?: string
+    karma?: string
 };
-type Setter<T> = React.Dispatch<React.SetStateAction<T>>
+export type Setter<T> = React.Dispatch<React.SetStateAction<T>>
+
 export type AuthContext = {
     user: User | null,
     profile: Profile | null,
@@ -61,11 +43,11 @@ type Post = {
     pfp_path: string,
     reaction: string,
     img_path: string,
-    // fields not from the DB table
+    // fields not from the database
     imageUrl: string,
     pfpUrl: string,
-    add_reply: boolean,
-    hide_replies: boolean,
+    creating_reply: boolean,
+    show_replies: boolean,
     reply_ids: string[],
     editing: boolean
 }
@@ -79,6 +61,7 @@ export type Thread = {
     name: string,
     num_posts: string
 }
+
 // constants
 const DEFAULT_POST_QUANTITY = 500;
 const sortBySettings: SortBySetting[] = [
@@ -86,14 +69,16 @@ const sortBySettings: SortBySetting[] = [
     {name: "hot", sql_clause: "like_count created_on", image: "/chat/fire.svg"},
 ];
 const MAX_VISUAL_DEPTH = 3;
+const DEFAULT_PFP_URL = '/chat/default_user.svg';
 
-export let supabase: SupabaseClient<any, "public", "public", any, any>;
+export let supabase: SupabaseClient;
+
 export default function Chat(){
-    console.log(`opened chat app`)
     // init supabase
     const projectURL = "https://vtxnhauvmmbwrztpmsuq.supabase.co";
     const publishableAPIKey = "sb_publishable_fH2b-bBB5OIuJ8jFNtK8Cg_onFY3P5L";
-    supabase = createClient(projectURL, publishableAPIKey);
+
+    if (supabase === undefined) supabase = createClient(projectURL, publishableAPIKey);
 
     const [user, setUser] = useState<User | null>(null)
     const [profile, setProfile] = useState<Profile | null>(null)
@@ -131,7 +116,7 @@ export default function Chat(){
     return <ChatApp auth={auth}/>
 }
 
-const retrieveProfile = async (user_id: string) => {
+export const retrieveProfile = async (user_id: string) => {
     const { data: profileData, error: profileRetrievalError } = await supabase
         .from('profiles')
         .select('username, pfp_path')
@@ -153,40 +138,6 @@ const retrieveProfile = async (user_id: string) => {
     return profileWithPFP;
 }
 
-/** 
-// function Marquee(){
-//     const srcs = ["react", "tailwind", "typescript", "vite"];
-
-//     return <>
-//     <style>{`
-//         .marquee-inner {
-//             animation: marqueeScroll linear infinite;
-//         }
-
-//         @keyframes marqueeScroll {
-//             0% {
-//                 transform: translateX(0%);
-//             }
-
-//             100% {
-//                 transform: translateX(-50%);
-//             }
-//         }
-//     `}</style>
-//     <div className="overflow-hidden w-full relative max-w-[90vw] sm:max-w-1/2 xl:max-w-1/4 mx-auto select-none">
-//         <div className="absolute left-0 top-0 h-full w-20 z-10 pointer-events-none bg-gradient-to-r from-black to-transparent" />
-//         <div className="marquee-inner flex will-change-transform min-w-[200%]" style={{ animationDuration: "15s" }}>
-//             <div className="flex">
-//                 {[...srcs, ...srcs].map((src, index) => (
-//                     <img key={index} src={`/chat/${src}` + ".svg"} alt={src} className="w-20 h-20 shrink-0 object-cover mx-6" draggable={false} />
-//                 ))}
-//             </div>
-//         </div>
-//         <div className="absolute right-0 top-0 h-full w-20 md:w-40 z-10 pointer-events-none bg-gradient-to-l from-black to-transparent" />
-//     </div>
-//     </>
-// };
-*/
 function Login(){
     const signInWithGoogle = async () => {
         const { error } = await supabase.auth.signInWithOAuth({ 
@@ -199,7 +150,6 @@ function Login(){
             console.error(error.message)
         }
     };
-    // vtxnhauvmmbwrztpmsuq.supabase.co
     return <>
     <ParticlesBack/>
     <div className="flex flex-col space-y-4 p-8 rounded-xl shadow-2xl text-white bg-transparent">
@@ -231,8 +181,6 @@ function Login(){
             </svg>
         </button>    
     </div>
-
-    {/* <Marquee/> */}
     </>
 }
 
@@ -270,6 +218,7 @@ function SignUp({auth}: {auth: AuthContext}){
         } else{
             alert("Error creating user profile. Usernames must be unique and between 4-32 characters.");
             console.log("Error creating user profile: ", error);
+            return;
         }
         // Upload the profile pic if one was provided
         if (!profilePic) return;
@@ -305,71 +254,10 @@ function SignUp({auth}: {auth: AuthContext}){
     </div>
 }
 
-function ImageUpload({setAttachment}: {setAttachment: React.Dispatch<React.SetStateAction<File | null>>}) {
-  const [isUploading, setIsUploading] = useState(false);
-  const [files, setFiles] = useState<File[]>([]);
-  const onUpload: NonNullable<FileUploadProps["onUpload"]> = React.useCallback(
-    async (files, {  }) => {
-        setIsUploading(true);
-        if (files && files[0]){
-            setAttachment(files[0]);
-        }
-        setIsUploading(false);
-    },
-    [],
-  );
-  const onFileReject = React.useCallback((file: File, message: string) => {
-    console.log(message, {
-      description: `"${file.name.length > 20 ? `${file.name.slice(0, 20)}...` : file.name}" has been rejected`,
-    });
-  }, []);
-  return (
-    <FileUpload
-      accept="image/*"
-      maxFiles={1}
-      maxSize={4 * 1024 * 1024}
-      className="w-full max-w-md"
-      onAccept={(files) => setFiles(files)}
-      onUpload={onUpload}
-      onFileReject={onFileReject}
-      multiple
-      disabled={isUploading}
-    >
-      <FileUploadDropzone>
-        <div className="flex flex-col items-center gap-1 text-center">
-          <div className="flex items-center justify-center rounded-full border p-2.5 mb-2">
-            <Upload className="size-6 text-muted-foreground" />
-          </div>
-          <p className="font-medium text-sm">Drag & drop an image here</p>
-          <p className="text-muted-foreground text-xs">
-            Or click to browse (max 1 file, up to 10MB)
-          </p>
-        </div>
-      </FileUploadDropzone>
-      <FileUploadList>
-        {files.map((file, index) => (
-          <FileUploadItem key={index} value={file}>
-            <div className="flex w-full items-center gap-2">
-              <FileUploadItemPreview />
-              <FileUploadItemMetadata />
-              <FileUploadItemDelete asChild>
-                <Button variant="ghost" size="icon" className="size-7">
-                  <X />
-                </Button>
-              </FileUploadItemDelete>
-            </div>
-            <FileUploadItemProgress />
-          </FileUploadItem>
-        ))}
-      </FileUploadList>
-    </FileUpload>
-  );
-}
-
 /**
     Closes a dropdown when the mouse is clicked outside of it
 */
-const useClickOutside = <T extends HTMLDivElement | null>(ref:React.RefObject<T>, handler: () => void): void => {
+const useClickOutside = <T extends HTMLDivElement | null>(ref: RefObject<T>, handler: () => void): void => {
     useEffect(() => {
         function handleClickOutside(event: MouseEvent){
             if (!ref || !ref.current) return;
@@ -389,8 +277,8 @@ const useClickOutside = <T extends HTMLDivElement | null>(ref:React.RefObject<T>
 
 function SelectSortBy({sortBy, setSortBy}:
                       {sortBy: SortBySetting,
-                       setSortBy: React.Dispatch<React.SetStateAction<SortBySetting>>}){
-    const [isOpen, setIsOpen] = React.useState<boolean>(false);
+                       setSortBy: Setter<SortBySetting>}){
+    const [isOpen, setIsOpen] = useState<boolean>(false);
 
     const dropdownRef = useRef<HTMLDivElement | null>(null);
     // update the sort by ordering of the post feed
@@ -434,7 +322,7 @@ function SelectSortBy({sortBy, setSortBy}:
 }
 
 function SelectThread({setCurrentThread, currentThread}:
-                      {setCurrentThread: React.Dispatch<React.SetStateAction<Thread | null>>,
+                      {setCurrentThread: Setter<Thread | null>,
                        currentThread: Thread | null}){
     const [isOpen, setIsOpen] = useState<boolean>(false);
     const [threads, setThreads] = useState<Thread[]>([]);
@@ -489,83 +377,73 @@ function SelectThread({setCurrentThread, currentThread}:
     </div>
 }
 
-export function EditProfile({auth}: {auth: AuthContext}) {
-    const user_id = auth.user!.id;
-    const [profilePic, setProfilePic] = useState<File | null>(null);
-
-    const updateProfilePic = async() => {
-        if (!profilePic) return;
-        // delete the old profile photo (if it exists)
-        const { data: oldPFPData, error: oldPFPError } = await supabase
-            .from("profiles")
-            .select("pfp_path")
-            .eq("id", user_id);
-        if (!oldPFPError && oldPFPData[0] && oldPFPData[0].pfp_path ){
-            // const oldPFPPath = oldPFPData[0].pfp_path;
-            // const {error: deleteOldPFPError} = await supabase
-            //     .storage
-            //     .from("profile_pics")
-            //     .delete({})
-        }   
-        // upload the new profile photo
-        const {error: uploadPFPError} = await supabase
-            .storage
-            .from("profile_pics")
-            .upload(profilePic.name, profilePic, {
-                upsert: false,
-            });
-        if (uploadPFPError){
-            console.log("Error uploading PFP: ", uploadPFPError);
-            alert("Error uploading profile photo.")
-            return;
-        }
-        // update the pfp path in the user profile
-        const { data: _updatePFPPathData, error: updatePFPPathError } = await supabase
-            .from('profiles')
-            .update({
-                pfp_path: profilePic.name
-            })
-            .eq('id', user_id)
-            .select();
-        if (updatePFPPathError){
-            console.log("Error logging PFP path: ", updatePFPPathError)
-            alert("Error updating profile picture path.");
-            return;
-        }
-        // update the profile with the new pfp
-        const profile: Profile | null = await retrieveProfile(user_id);
-        if (profile) auth.setProfile(profile);
+type Page = React.ReactNode;
+function ChatApp({auth}: {auth: AuthContext}) {
+    const pages: Record<string, React.ReactNode> = {
+        "chat": <MessageBoard auth={auth}/>,
+        "leaderboard": <Leaderboard/>
     }
-
+    const [activePage, setActivePage] = useState<Page>(pages["chat"]);
+    // const pages = [];
+    const profile = auth.profile!;
+    const signOut = async() => {
+        await supabase.auth.signOut()
+    };
     return <>
-    <ResponsiveDialog>
-        <ResponsiveDialogTrigger asChild>
-            <button className="flex flex-row bg-black  rounded-lg shadow-2xl text-white text-sm tracking-wider items-center p-2 space-x-2 hover:scale-101">
-                <img className="w-6 h-6 shrink-0 hover:scale-102" alt="cog" src="/chat/cog.svg"/>
-                <p>Profile</p>
-            </button>
-        </ResponsiveDialogTrigger>
-        <ResponsiveDialogContent >
-        <ResponsiveDialogHeader>
-            <ResponsiveDialogTitle>Update your profile picture</ResponsiveDialogTitle>
-            <ResponsiveDialogDescription>
-            Upload an image file (5MB max).
-            </ResponsiveDialogDescription>
-        </ResponsiveDialogHeader>
-        <div className="grid gap-4 py-4">
-            <ImageUpload setAttachment={setProfilePic}/>
-        </div>
-        <ResponsiveDialogFooter>
-            <ResponsiveDialogClose type="submit" className="bg-black text-white rounded-lg shadow-xl px-4 py-2" onClick={updateProfilePic}>Submit</ResponsiveDialogClose>
-        </ResponsiveDialogFooter>
+    <div className="w-full min-h-screen flex flex-col items-center bg-slate-400 text-white space-y-1">
+        {/* app header  */}
+        <section className="w-full p-4 bg-slate-800 shadow-2xl text-xl flex flex-row justify-between items-center">
+            {/* sign in name  */}
+            <div className="flex flex-col sm:flex-row space-x-2 space-y-2 sm:space-y-0">
+                {/* <EditProfile auth={auth}/> */}
+                {/* pfp & username */}
+                <div className="flex flex-row items-center w-full space-x-2">
+                    {profile.pfpUrl 
+                        ? (<img src={profile.pfpUrl} className="w-10 shrink-0 rounded-full shadow-2xl"/>)
+                        : (<img src={DEFAULT_PFP_URL} className="w-10 shrink-0 rounded-full shadow-2xl"/>)}
+                    <p className="text-base sm:text-lg">{profile!.username}</p>
+                </div>
+            </div>
+            
+            {/* select page */}
+            <div className="w-fit flex flex-col md:flex-row md:gap-6 items-center justify-center h-full">
+                {/* leaderboard */}
+                <motion.button
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.95 }}
+                    onClick={ () => setActivePage(pages["chat"]) } 
+                    className="text-lg cursor-pointer">
+                    Posts
+                </motion.button>    
 
-        </ResponsiveDialogContent>
-    </ResponsiveDialog>
+                {/* leaderboard */}
+                <motion.button
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.95 }}
+                    onClick={ () => setActivePage(pages["leaderboard"]) } 
+                    className="text-lg cursor-pointer">
+                    Leaderboard
+                </motion.button>  
+            </div>    
+
+            {/* log out */}
+            <motion.button
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={signOut} 
+                className="text-lg cursor-pointer">
+                Log Out
+            </motion.button>
+        </section>
+        
+        {activePage}
+
+    </div>
     </>
 }
 
-function ChatApp({auth}: {auth: AuthContext}){
-    const profile = auth.profile!;
+function MessageBoard({auth}: {auth: AuthContext}) {
+    console.log(`opened message board`)
     const user = auth.user!;
 
     const editTitleRef = useRef<HTMLInputElement | null>(null);
@@ -574,16 +452,14 @@ function ChatApp({auth}: {auth: AuthContext}){
     const [isPosting, setIsPosting] = useState(false);
     const [posts, setPosts] = useState<Post[]>([]);
     // post ordering/filtering
-    const [sortBy, setSortBy] = React.useState<SortBySetting>(sortBySettings[0]);
-    const defaultThread = "general";
+    const [sortBy, setSortBy] = useState<SortBySetting>(sortBySettings[0]);
+    const DEFAULT_THREAD = "general";
     const [currentThread, setCurrentThread] = useState<Thread | null>(null);
-    const signOut = async() => {
-        await supabase.auth.signOut()
-    };
+
     // new post - input fields
     const toggleCreatePost = async() => {
         setIsPosting(!isPosting);
-        window.scrollTo({top:0, left:0, behavior: 'smooth'});
+        window.scrollTo({ top:0, left:0, behavior: 'smooth' });
     };
     // editing a post
     const editPost = async (post_id: string) => {
@@ -642,6 +518,7 @@ function ChatApp({auth}: {auth: AuthContext}){
         }
         for (const post of data){
             post.reply_ids = [];
+            post.show_replies = true;
         }
         const idToPost = new Map<string, Post>(data.map((post: Post) => [post.id, post]));
         for (const post of data){
@@ -651,18 +528,18 @@ function ChatApp({auth}: {auth: AuthContext}){
             if (parentPost) parentPost.reply_ids.push(post.id);
         }
         // hide replies below a certain comment recursion depth
-        const hide_replies_dfs = (post: Post, depth: number) => {
+        const hideRepliesDfs = (post: Post, depth: number) => {
             if (depth >= 3){
-                post.hide_replies = true;
+                post.show_replies = false;
             }
             for (const reply_id of post.reply_ids){
                 const reply = data.filter((post: Post) => post.id === reply_id)[0];
-                if (reply) hide_replies_dfs(reply, depth+1);
+                if (reply) hideRepliesDfs(reply, depth+1);
             }
         }
         data.filter((post: Post) => {
             if (!post.parent_id){
-                hide_replies_dfs(post, 0);
+                hideRepliesDfs(post, 0);
             }
         });
         // Update the UI state with the posts
@@ -674,7 +551,7 @@ function ChatApp({auth}: {auth: AuthContext}){
             const { data, error: threadRetrievalError } = await supabase
                 .from("threads")
                 .select("*")
-                .eq("name", defaultThread);
+                .eq("name", DEFAULT_THREAD);
             if (threadRetrievalError){
                 console.log("Error retrieving general thread id");
             } else {
@@ -687,123 +564,149 @@ function ChatApp({auth}: {auth: AuthContext}){
     useEffect(() => {
         getPosts();
     }, [currentThread, sortBy]);
+
     return <>
-    <div className="w-full min-h-screen flex flex-col items-center bg-slate-400 text-white space-y-1">
-        {/* app header  */}
-        <section className="w-full p-4 bg-slate-800 shadow-2xl text-xl flex flex-row justify-between items-start">
-            {/* sign in name  */}
-            <div className="flex flex-col sm:flex-row space-x-2 space-y-2 sm:space-y-0">
-                {/* <EditProfile auth={auth}/> */}
-                {/* pfp & username */}
-                <div className="flex flex-row items-center w-full space-x-2">
-                    {profile.pfpUrl && <img src={profile.pfpUrl} className="w-10 shrink-0 rounded-full shadow-2xl"/>}
-                    <p className="text-base sm:text-lg">{profile!.username}</p>
-                </div>
-            </div>
-            {/* log out */}
-            <motion.button
-                whileHover={{ scale: 0.95 }}
-                onClick={signOut} 
-                className="hover:scale-103 font-bold text-lg cursor-pointer">
-                Log Out
-            </motion.button>
-        </section>
-        {/* dropdowns */}
-        <section className="flex flex-row w-[99%] max-w-3xl items-start justify-start pt-2 font-bold text-white space-x-2 sm:space-x-4">
-            {/* thread select */}
-            {currentThread && 
-                <SelectThread setCurrentThread={setCurrentThread} currentThread={currentThread}/>}
-            {/* posts sort by  */}
-            <SelectSortBy sortBy={sortBy!} setSortBy={setSortBy}/>
-        </section>
-        {/* main content */}
-        <section className="w-full h-full flex justify-center items-start">
-            {/* all posts */}
-            <section className="h-full flex flex-col items-center pt-2 pb-6 max-w-3xl w-[99%]">
-                {/* create post window  */}
-                <AnimatePresence>
-                    {isPosting &&
-                    <motion.div 
-                        initial={{opacity: 0, scale: 0.6}} 
-                        animate={{opacity: 1, scale: 1}}
-                        exit={{
-                            opacity: 0,
-                            scale: 0,
-                            transition: {
-                                duration: 0.3
-                            }
-                        }}
-                        className="w-full h-full flex items-center justify-center max-w-[99vw]">
-                        <CreatePost auth={auth} getPosts={getPosts} isPosting={isPosting} setIsPosting={setIsPosting} currentThread={currentThread}/>
-                    </motion.div>}
-                </AnimatePresence>
-                {/* render posts their replies*/}
-                { posts.length > 0 ? posts.filter((post: Post) => (post.parent_id === null)).map(post => (
-                <div key={post.id} className="items-end flex flex-col w-full rounded-lg ">
-                    {/* individual post */}
-                    <div key={post.id} className="w-full h-max-124 p-2 mt-1 space-y-1 rounded-lg bg-slate-800">
-                        {/* user + date */}
-                        <div className="flex flex-row justify-between">
-                            <div className="flex flex-row space-x-1 items-center">
-                                {post.pfpUrl && <img src={post.pfpUrl} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>}
-                                <p>{post.username}</p>
-                                <p className="opacity-60 text-sm">∘ {formatDate(post.created_on)}</p>
-                            </div>
-                            {(post.user_id === user.id) && 
-                                <MessageOptions post={post} posts={posts} setPosts={setPosts}/>
-                            }
+    {/* dropdowns */}
+    <section className="flex flex-row w-[99%] max-w-3xl items-start justify-start pt-2 font-bold text-white space-x-2 sm:space-x-4">
+        {/* thread select */}
+        {currentThread && 
+            <SelectThread setCurrentThread={setCurrentThread} currentThread={currentThread}/>}
+        {/* posts sort by  */}
+        <SelectSortBy sortBy={sortBy!} setSortBy={setSortBy}/>
+    </section>
+    {/* main content */}
+    <section className="w-full h-full flex justify-center items-start">
+        {/* all posts */}
+        <section className="h-full flex flex-col items-center pt-2 pb-6 max-w-3xl w-[99%]">
+            {/* create post window  */}
+            <AnimatePresence>
+                {isPosting &&
+                <motion.div 
+                    initial={{opacity: 0, scale: 0.6}} 
+                    animate={{opacity: 1, scale: 1}}
+                    exit={{
+                        opacity: 0,
+                        scale: 0,
+                        transition: {
+                            duration: 0.2
+                        }
+                    }}
+                    className="w-full h-full flex items-center justify-center max-w-[99vw]">
+                    <CreatePost auth={auth} getPosts={getPosts} isPosting={isPosting} setIsPosting={setIsPosting} currentThread={currentThread}/>
+                </motion.div>}
+            </AnimatePresence>
+            {/* render posts their replies*/}
+            { posts.length > 0 ? posts.filter((post: Post) => (post.parent_id === null)).map(post => (
+            <div key={post.id} className="items-end flex flex-col w-full rounded-lg ">
+                {/* individual post */}
+                <div key={post.id} className="w-full h-max-124 p-2 mt-1 space-y-1 rounded-lg bg-slate-800">
+                    {/* user + date */}
+                    <div className="flex flex-row justify-between">
+                        <div className="flex flex-row space-x-1 items-center">
+                            {post.pfpUrl 
+                                ? (<img src={post.pfpUrl} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>)
+                                : (<img src={DEFAULT_PFP_URL} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>)}
+                            <p>{post.username}</p>
+                            <p className="opacity-60 text-sm">∘ {formatDate(post.created_on)}</p>
                         </div>
-                        {/* text */}
-                        { post.editing ?
-                        (<>
-                            <input ref={editTitleRef} type="text" defaultValue={post.title} className="font-bold w-full text-xl sm:text-2xl overflow-clip border rounded-xl border-white p-2"/>
-                            <textarea ref={editContentRef} defaultValue={post.content} className="mt-1 border border-white rounded-xl p-2 w-full overflow-clip wrap-break-word text-wrap overflow-y-auto text-base"/>
-                            <button className="mr-2 bg-red-700 rounded-lg px-3 py-1 hover:scale-102"
-                                    onClick={() => toggleEditing(posts, setPosts, post.id)}>
-                                Cancel
-                            </button>
-                            <button className="bg-cyan-700 rounded-lg px-3 py-1 hover:scale-102"
-                                    onClick={() => {toggleEditing(posts, setPosts, post.id); editPost(post.id)}}>
-                                Save
-                            </button>   
-                        </>) : (<>
-                            <h1 className="font-bold text-xl sm:text-2xl overflow-clip">{post.title}</h1>
-                            <Linkify as='p'
-                                options= {{ target: '_blank', className:"text-cyan-600 underline"}}
-                                className="wrap-break-word text-wrap max-h-48 overflow-y-auto text-base sm:text-lg overflow-clip">
-                                {post.content}
-                            </Linkify>
-                        </>)}
-                        {/* attachment */}
-                        {post.imageUrl && 
-                        <div className="my-1 rounded-xl bg-black">
-                            <img src={post.imageUrl} className="w-full object-contain max-h-124 rounded-xl"/>
-                        </div>}
-                        {/* buttons  */}
-                        <PostButtons auth={auth} post={post} posts={posts} setPosts={setPosts}/>
+                        {(post.user_id === user.id) && 
+                            <MessageOptions post={post} posts={posts} setPosts={setPosts}/>
+                        }
                     </div>
-                    {/* replies */}
-                    {!post.hide_replies && <Replies auth={auth} parent_post={post} posts={posts} setPosts={setPosts} currentThread={currentThread} depth={1}/>}
+                    {/* text */}
+                    { post.editing ?
+                    (<>
+                        <input ref={editTitleRef} type="text" defaultValue={post.title} className="font-bold w-full text-xl sm:text-2xl overflow-clip border rounded-xl border-white p-2"/>
+                        <textarea ref={editContentRef} defaultValue={post.content} className="mt-1 border border-white rounded-xl p-2 w-full overflow-clip wrap-break-word text-wrap overflow-y-auto text-base"/>
+                        <button className="mr-2 bg-red-700 rounded-lg px-3 py-1 hover:scale-102"
+                                onClick={() => toggleEditing(posts, setPosts, post.id)}>
+                            Cancel
+                        </button>
+                        <button className="bg-cyan-700 rounded-lg px-3 py-1 hover:scale-102"
+                                onClick={() => {toggleEditing(posts, setPosts, post.id); editPost(post.id)}}>
+                            Save
+                        </button>   
+                    </>) : (<>
+                        <h1 className="font-bold text-xl sm:text-2xl overflow-clip">{post.title}</h1>
+                        <Linkify as='p'
+                            options= {{ target: '_blank', className:"text-cyan-600 underline"}}
+                            className="wrap-break-word text-wrap max-h-48 overflow-y-auto text-base sm:text-lg overflow-clip">
+                            {post.content}
+                        </Linkify>
+                    </>)}
+                    {/* attachment */}
+                    {post.imageUrl && 
+                    <div className="my-1 rounded-xl bg-black">
+                        <img src={post.imageUrl} className="w-full object-contain max-h-124 rounded-xl"/>
+                    </div>}
+                    {/* buttons  */}
+                    <PostButtons auth={auth} post={post} posts={posts} setPosts={setPosts}/>
                 </div>
-                )) :
-                (<div className="w-[99%] shadow-2xl rounded-lg p-4 bg-slate-800 text-2xl mt-2">Loading...</div>)
-                }
-            </section>
-            {/* leaderboard */}
-            {/* <section className="w-0 h-0 lg:w-[calc(99%-896px)] invisible lg:visible bg-orange-200 ">
-                leaderboard:
-            </section> */}
+                {/* replies */}
+                {post.show_replies && <Replies auth={auth} parent_post={post} posts={posts} setPosts={setPosts} currentThread={currentThread} depth={1}/>}
+            </div>
+            )) :
+            (<div className="w-[99%] shadow-2xl rounded-lg p-4 bg-slate-800 text-2xl mt-2">Loading...</div>)
+            }
         </section>
-        {/* create post button  */}
-        <motion.button
-            whileHover={{ scale: 1.10 }}
-            whileTap={{ scale: 0.92 }}
-            onClick={() => toggleCreatePost()}
-            className="fixed bottom-2 right-2 p-4 rounded-2xl shadow-lg bg-slate-800 text-white flex flex-row space-x-2 justify-center items-center cursor-pointer">
-            <img src="/chat/plus.svg" alt="+" className="w-8 invert"/>
-            <p className="font-bold text-xl">Create Post</p>
-        </motion.button>
-    </div>
+    </section>
+    {/* create post button  */}
+    <motion.button
+        whileHover={{ scale: 1.05 }}
+        whileTap={{ scale: 0.92 }}
+        onClick={() => toggleCreatePost()}
+        className="fixed bottom-2 right-2 p-4 rounded-2xl shadow-lg bg-slate-600 text-white flex flex-row space-x-2 justify-center items-center cursor-pointer">
+        <img src="/chat/plus.svg" alt="+" className="w-8 invert"/>
+        <p className="font-bold text-xl">Create Post</p>
+    </motion.button>
+    </>
+}
+
+function Leaderboard() {
+    const [profiles, setProfiles] = useState<Profile[]>([]);
+
+    const getProfiles = async () => {
+        const { data, error } = await supabase
+            .rpc("get_karmas");
+        if (error){
+            alert("Error: could not retrieve leaderboard");
+            console.log("Error retrieving profiles for karma leaderboard", error);
+            return;
+        }
+        // get the urls of each profile picture
+        for (const profile of data){
+            if (profile.pfp_path){
+                const { data: pfpData } = supabase
+                    .storage
+                    .from("profile_pics")
+                    .getPublicUrl(profile.pfp_path);
+                profile.pfpUrl = pfpData.publicUrl;
+            }
+        }
+        setProfiles(data);
+    };
+
+    useEffect(() => {
+        getProfiles();
+    }, []);
+
+    return <>
+        <div className="w-full h-full flex flex-col items-center justify-start">
+            <h1 className="text-3xl py-5">Leaderboard</h1>
+            
+            <ul className="w-[99%] space-y-2 pb-6">
+                {profiles.map((profile, index) => (
+                    <li className="flex gap-2 text-2xl flex-row items-center bg-slate-800 p-2 rounded-lg" key={index}>
+                        <h1 className="font-bold">#{(index + 1)}:</h1>
+                        <p>({profile.karma})</p>
+                        {profile.pfpUrl 
+                            ? (<img src={profile.pfpUrl} className="w-8 h-8 sm:w-14 sm:h-14 rounded-full bg-transparent shadow-2xl"/>)
+                            : (<img src={DEFAULT_PFP_URL} className="w-8 h-8 sm:w-14 sm:h-14 rounded-full bg-transparent shadow-2xl"/>)}
+                        <p className="">{profile.username}</p>
+                    </li>
+                ))}
+            </ul>
+        </div>
     </>
 }
 
@@ -811,12 +714,12 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
                  {auth: AuthContext,
                   parent_post: Post,
                   posts: Post[],
-                  setPosts: React.Dispatch<React.SetStateAction<Post[]>>,
+                  setPosts: Setter<Post[]>,
                   currentThread: Thread | null,
                   depth: number}){
     // post/reply organization
     const idToPost = new Map<string, Post>(posts.map(post => [post.id, post]));
-    let replies = parent_post.reply_ids.map(reply_id => idToPost.get(reply_id)!).filter(reply => reply !== undefined && reply !== null);
+    const replies = parent_post.reply_ids.map(reply_id => idToPost.get(reply_id)!).filter(reply => reply !== undefined && reply !== null);
     // supabase
     const user = auth.user!;
     const profile = auth.profile!;
@@ -858,7 +761,7 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
                     if (!postA || !postB) return 1;
                     return new Date(postB.created_on).getTime() - new Date(postA.created_on).getTime();
                 });
-                return {...parent_post, reply_ids: parent_reply_ids, hide_replies: false, add_reply: false}
+                return {...parent_post, reply_ids: parent_reply_ids, show_replies: true, creating_reply: false}
             }));
         }
     };
@@ -894,18 +797,30 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
     const isReset = depth > 1 && (depth % MAX_VISUAL_DEPTH) === 1; 
     return <>   
     <div className={`w-full flex items-end flex-col`}>
-        {/* window to add a reply to the parent post */}
-        {parent_post.add_reply && 
-        <div className={`w-full bg-slate-800 px-2 py-1 rounded-lg mt-1 flex flex-col space-y-2`}
+        {/* window to add a reply to the parent post -- reply to post window -- :) */}
+        {parent_post.creating_reply && 
+        <div className={`w-full bg-slate-800 p-2 rounded-lg mt-1 flex flex-col space-y-2`}
              style={{ width: `calc(100% - ${parentVisualDepth*20}px)` }}>
             <textarea ref={replyRef} className="bg-transparent text-white border border-gray-200 rounded-xl py-2 px-2 sm:px-3 w-full mt-1" placeholder="Your reply"/>
-            <button onClick={() => sendReply()}
-                    className="bg-cyan-600 rounded-2xl w-fit h-fit py-2 px-5 font-bold hover:scale-102">
-                Post
-            </button>
+            <div className="flex flex-row w-full space-x-2">
+                <motion.button
+                    whileHover={{ scale: 1.05 }}
+                    whileTap={{ scale: 0.92 }}
+                    onClick={() => toggleCreateReply(posts, setPosts, parent_post.id)}
+                    className="mr-2 bg-red-700 rounded-lg px-3 py-1">
+                    Cancel
+                </motion.button>
+                <motion.button
+                    whileHover={{ scale: 1.05 }}
+                    whileTap={{ scale: 0.92 }}
+                    onClick={() => sendReply()}
+                    className="bg-cyan-700 rounded-lg px-3 py-1">
+                    Post
+                </motion.button>
+            </div>
         </div>}
         {/* existing replies */}
-        {!parent_post.hide_replies
+        {parent_post.show_replies
          && parent_post.reply_ids.length > 0
          && replies.map((reply: Post) => (
         <div key={reply.id} className="relative w-full flex items-end flex-col">
@@ -920,7 +835,9 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
                 {/* username, date, delete button */}
                 <div className="w-full flex flex-row justify-between">
                     <div className="flex flex-row space-x-1 items-center">
-                        {reply.pfpUrl && <img src={reply.pfpUrl} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>}
+                        {reply.pfpUrl 
+                            ? (<img src={reply.pfpUrl} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>)
+                            : (<img src={DEFAULT_PFP_URL} className="mr-2 w-8 sm:w-10 h-8 sm:h-10 rounded-full bg-transparent shadow-2xl"/>)}
                         <p className="">{reply.username}</p>
                         <p className="opacity-60 text-sm">∘ {formatDate(reply.created_on)}</p>
                     </div>
@@ -930,14 +847,20 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
                 { reply.editing ? 
                 (<>
                     <textarea ref={editContentRef} defaultValue={reply.content} className="mt-1 border border-white rounded-xl p-2 w-full overflow-clip wrap-break-word text-wrap overflow-y-auto text-base"/>
-                    <button className="mr-2 bg-red-700 rounded-lg px-3 py-1 hover:scale-102"
-                            onClick={() => toggleEditing(posts, setPosts, reply.id)}>
+                    <motion.button 
+                        whileHover={{ scale: 1.05 }}
+                        whileTap={{ scale: 0.92 }}
+                        className="mr-2 bg-red-700 rounded-lg px-3 py-1"
+                        onClick={() => toggleEditing(posts, setPosts, reply.id)}>
                         Cancel
-                    </button>
-                    <button className="bg-cyan-700 rounded-lg px-3 py-1 hover:scale-102"
-                            onClick={() => {toggleEditing(posts, setPosts, reply.id); editReply(reply.id)}}>
+                    </motion.button>
+                    <motion.button
+                        whileHover={{ scale: 1.05 }}
+                        whileTap={{ scale: 0.92 }}
+                        className="bg-cyan-700 rounded-lg px-3 py-1"
+                        onClick={() => {toggleEditing(posts, setPosts, reply.id); editReply(reply.id)}}>
                         Save
-                    </button>  
+                    </motion.button>  
                 </>) : (<>
                     <p className="wrap-break-word text-wrap max-h-48 overflow-y-auto text-base sm:text-lg">{reply.content}</p>
                 </>)}
@@ -955,7 +878,7 @@ function Replies({auth, parent_post, posts, setPosts, currentThread, depth}:
 function MessageOptions({post, posts, setPosts}:
                         {post: Post,
                          posts: Post[],
-                         setPosts: React.Dispatch<React.SetStateAction<Post[]>>}){
+                         setPosts: Setter<Post[]>}){
     const [isOpen, setIsOpen] = useState<boolean>(false);
     
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -1039,37 +962,40 @@ function PostButtons({auth, post, posts, setPosts}:
                         {auth: AuthContext,
                          post: Post,
                          posts: Post[],
-                         setPosts: React.Dispatch<React.SetStateAction<Post[]>>}){
+                         setPosts: Setter<Post[]>}){
     return <div className="w-full space-x-2 flex flex-row text-lg pt-1">
         {/* likes  */}
         <motion.button 
-                whileHover={{ scale: 1.1 }}
-                whileTap={{ scale: 0.95 }}
-                className={`flex flex-row items-center cursor-pointer ${(post.reaction === "like") ? "text-cyan-400" : ""}`}
+                whileTap={{ y: -4, scale: 1.1 }}
+                transition={{ type: "spring", stiffness: 400, damping: 15 }}
+                className={`flex flex-row items-center cursor-pointer  ${(post.reaction === "like") ? "text-cyan-400" : ""}`}
                 onClick={() => reactToPost(auth, posts, setPosts, post.id, post.reaction, "like")}>
-            <Upvote styles={`hover:animate-bounce ${(post.reaction === "like") ? "fill-cyan-400" : "fill-white"}`}/>
+            <Upvote styles={`${(post.reaction === "like") ? "fill-cyan-400" : "fill-white"}`}/>
             <p className="w-2">{post.like_count}</p>
         </motion.button>
         {/* dislikes  */}
         <motion.button 
-                whileHover={{ scale: 1.1 }}
-                whileTap={{ scale: 0.95 }}
+                whileTap={{ y: 4, scale: 1.1 }}
+                transition={{ type: "spring", stiffness: 400, damping: 15 }}
                 onClick={() => reactToPost(auth, posts, setPosts, post.id, post.reaction, "dislike")}
                 className={`flex flex-row items-center cursor-pointer ${(post.reaction === "dislike") ? "text-cyan-400" : ""}`} >
-            <Upvote styles={`hover:animate-bounce scale-y-[-1] ${(post.reaction === "dislike") ? "fill-cyan-400" : "fill-white"}`}/>
+            <Upvote styles={`scale-y-[-1] ${(post.reaction === "dislike") ? "fill-cyan-400" : "fill-white"}`}/>
             <p className="w-2">{post.dislike_count}</p>
         </motion.button>
         {/* replies */}
-        <button className="flex flex-row justify-center items-center hover:scale-108 cursor-pointer" onClick={() => toggleCreateReply(posts, setPosts, post.id)}>
+        <motion.button 
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.90 }}
+            className="flex flex-row justify-center items-center hover:scale-108 cursor-pointer" onClick={() => toggleCreateReply(posts, setPosts, post.id)}>
             <img src="/chat/comment.svg" className="ml-1.5 w-6 h-6 shrink-0 invert" alt="comment"/>
-        </button>
+        </motion.button>
         {/* show/hide replies */}
         {(post.reply_ids && post.reply_ids.length > 0) && 
             <motion.button 
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                className="flex flex-row items-center cursor-pointer" onClick={() => toggleHideReplies(posts, setPosts, post.id)}>
-                { post.hide_replies ?
+                className="flex flex-row items-center cursor-pointer" onClick={() => toggleShowReplies(posts, setPosts, post.id)}>
+                { !post.show_replies ?
                     (<div className="space-x-1 flex flex-row">  
                         <p className="text-xs">Show Replies</p>
                         <img src="/chat/plus.svg" alt="+" className="w-4 h-4 rounded-full bg-white"/>
@@ -1095,7 +1021,7 @@ function Upvote({styles}: {styles: string}){
 
 const reactToPost = async (auth: AuthContext,
                            posts: Post[],
-                           setPosts: React.Dispatch<React.SetStateAction<Post[]>>,
+                           setPosts: Setter<Post[]>,
                            post_id: string, 
                            oldReaction: string, 
                            newReaction: string) => {
@@ -1104,12 +1030,11 @@ const reactToPost = async (auth: AuthContext,
         // Update the UI
         setPosts(posts.map(post => {
             if (post.id !== post_id) return post;
-            post.reaction = "";
             let newLikeCount: number = +post.like_count!;
             let newDislikeCount: number = +post.dislike_count!;
             if (newReaction === "like") newLikeCount--;
             else if (newReaction === "dislike") newDislikeCount--; 
-            return {...post, like_count: newLikeCount.toString(), dislike_count: newDislikeCount.toString()};
+            return {...post, reaction: "", like_count: newLikeCount.toString(), dislike_count: newDislikeCount.toString()};
         }));
         const { error: deleteReactionError } = await supabase
             .from("reactions")
@@ -1132,7 +1057,7 @@ const reactToPost = async (auth: AuthContext,
         if (oldReaction === "dislike") newDislikeCount -= 1;
         return {...post, like_count: newLikeCount.toString(), dislike_count: newDislikeCount.toString(), reaction: newReaction}
     }));
-    const { data: _data, error } = await supabase
+    const { error } = await supabase
         .from("reactions")
         .upsert({
             post_id: post_id,
@@ -1168,21 +1093,21 @@ const formatDate = (timestamp: string) =>{
     return `${deltaDays.toFixed(0)} days ago`;
 }
 
-const toggleCreateReply = async (posts: Post[], setPosts: React.Dispatch<React.SetStateAction<Post[]>>, post_id: string) => {
+const toggleCreateReply = async (posts: Post[], setPosts: Setter<Post[]>, post_id: string) => {
     setPosts(posts.map(post => {
-        if (post.id !== post_id) return {...post, add_reply: false};
-        return {...post, add_reply: !post.add_reply}
+        if (post.id !== post_id) return {...post, creating_reply: false};
+        return {...post, creating_reply: !post.creating_reply, show_replies: true}
     }));
 }
 
-const toggleHideReplies = async (posts: Post[], setPosts: React.Dispatch<React.SetStateAction<Post[]>>, post_id: string) => {
+const toggleShowReplies = async (posts: Post[], setPosts: Setter<Post[]>, post_id: string) => {
     setPosts(posts.map(post => {
         if (post.id !== post_id) return post;
-        return {...post, hide_replies: !post.hide_replies}
+        return {...post, show_replies: !post.show_replies}
     }));
 }
 
-const toggleEditing = async (posts: Post[], setPosts: React.Dispatch<React.SetStateAction<Post[]>>, post_id: string) => {
+const toggleEditing = async (posts: Post[], setPosts: Setter<Post[]>, post_id: string) => {
     setPosts(posts.map(post => {
         if (post.id !== post_id) return {...post, editing: false};
         return {...post, editing: !post.editing};
