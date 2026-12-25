@@ -111,7 +111,7 @@ function Canvas() {
     let yOffset = 0;
 
     const glRef = useRef<WebGL2RenderingContext | null>(null);
-    const locs: Record<string, WebGLUniformLocation | number | null> = {};
+    const locsRef = useRef<Record<string, WebGLUniformLocation | number | null>>({});
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) throw new Error(`Could not find canvas`);
@@ -124,26 +124,26 @@ function Canvas() {
         // link shaders to a program
         const program = createProgram(gl, vertexShader, fragmentShader);
         // get attr and uniform locations
-        locs.pos = gl.getAttribLocation(program, "a_position");
+        locsRef.current.pos = gl.getAttribLocation(program, "a_position");
 
-        locs.maxIter = gl.getUniformLocation(program, "u_max_iter");
-        locs.res = gl.getUniformLocation(program, "u_resolution");
-        locs.offset = gl.getUniformLocation(program, "u_offset");
-        locs.scale = gl.getUniformLocation(program, "u_scale");
+        locsRef.current.maxIter = gl.getUniformLocation(program, "u_max_iter");
+        locsRef.current.res = gl.getUniformLocation(program, "u_resolution");
+        locsRef.current.offset = gl.getUniformLocation(program, "u_offset");
+        locsRef.current.scale = gl.getUniformLocation(program, "u_scale");
         // initialize and bind buffers
         const posBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
         // vertex array object (vao) -> collection of attribute state
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
-        gl.enableVertexAttribArray(locs.pos as number);
+        gl.enableVertexAttribArray(locsRef.current.pos as number);
         // specify how to pull the data
         const size = 2;          // 2 components per iteration
         const type = gl.FLOAT;   // the data is 32bit floats
         const normalize = false; // don't normalize the data
         const stride = 0;        // 0 = move forward size * sizeof(type) each iteration to get the next position
         const offset = 0;        // start at the beginning of the buffer
-        gl.vertexAttribPointer(locs.pos as number, size, type, normalize, stride, offset);
+        gl.vertexAttribPointer(locsRef.current.pos as number, size, type, normalize, stride, offset);
         // before rendering, match the canvas size to its display size
         resizeCanvasToDisplaySize(gl.canvas as HTMLCanvasElement);
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
@@ -152,9 +152,9 @@ function Canvas() {
         gl.useProgram(program);
         gl.bindVertexArray(vao);
         // pass the canvas resolution to the vertex shader to do the pixels->clip space conversion
-        gl.uniform2fv(locs.res, [gl.canvas.width, gl.canvas.height]);
-        gl.uniform1f(locs.maxIter, maxIter);
-        gl.uniform1f(locs.scale, scale);
+        gl.uniform2fv(locsRef.current.res, [gl.canvas.width, gl.canvas.height]);
+        gl.uniform1f(locsRef.current.maxIter, maxIter);
+        gl.uniform1f(locsRef.current.scale, scale);
         // full-screen quad
         gl.bufferData(
             gl.ARRAY_BUFFER,
@@ -169,7 +169,7 @@ function Canvas() {
             gl.STATIC_DRAW
         );
         render(gl);
-    }, [locs, scale]);
+    }, [scale]);
     const render = (gl: WebGL2RenderingContext) => {
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -187,10 +187,10 @@ function Canvas() {
         // change the scale
         scale = (Math.min(scale * Math.exp(-event.deltaY * 0.001), 4.0));
 
-        gl.uniform1f(locs.scale, scale);
+        gl.uniform1f(locsRef.current.scale, scale);
         xOffset = before_x - (x / gl.canvas.width) * scale + 0.5 * scale;
         yOffset = before_y - (flippedy / gl.canvas.height) * scale + 0.5 * scale;
-        gl.uniform2fv(locs.offset, [xOffset, yOffset]);
+        gl.uniform2fv(locsRef.current.offset, [xOffset, yOffset]);
         render(gl);
     };
     /* web */
@@ -232,7 +232,7 @@ function Canvas() {
         xOffset -= dx_uv * scale * aspect;
         yOffset += dy_uv * scale;
         startDrag = { x, y };
-        gl.uniform2fv(locs.offset, [xOffset, yOffset]);
+        gl.uniform2fv(locsRef.current.offset, [xOffset, yOffset]);
         render(gl);
     };
     const handleMouseRelease = (event: React.MouseEvent<HTMLCanvasElement>) => {
@@ -275,10 +275,10 @@ function Canvas() {
         // scale = (Math.min(scale * Math.exp(MOBILE_ZOOM_SPEED * 0.001), 4.0));
         scale = Math.min(scale * 0.5, 4.0);
 
-        gl.uniform1f(locs.scale, scale);
+        gl.uniform1f(locsRef.current.scale, scale);
         xOffset = before_x - (x / gl.canvas.width) * scale + 0.5 * scale;
         yOffset = before_y - (flippedy / gl.canvas.height) * scale + 0.5 * scale;
-        gl.uniform2fv(locs.offset, [xOffset, yOffset]);
+        gl.uniform2fv(locsRef.current.offset, [xOffset, yOffset]);
         render(gl);
     };
     const handleTouchMove = (event: React.TouchEvent<HTMLCanvasElement>) => {
@@ -292,7 +292,7 @@ function Canvas() {
         xOffset -= dx_uv * scale * aspect;
         yOffset += dy_uv * scale;
         startDrag = { x, y };
-        gl.uniform2fv(locs.offset, [xOffset, yOffset]);
+        gl.uniform2fv(locsRef.current.offset, [xOffset, yOffset]);
         render(gl);
     };
     const handleTouchRelease = () => {

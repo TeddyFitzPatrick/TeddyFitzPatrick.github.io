@@ -1,5 +1,5 @@
-import { type User, createClient, SupabaseClient } from '@supabase/supabase-js';
-import { useEffect, useState, useRef, type RefObject } from "react";
+import type { User } from '@supabase/supabase-js';
+import { useCallback, useEffect, useState, useRef, type RefObject } from "react";
 
 // visual stuff and whatnot
 import { ParticlesBack } from "./ParticlesBack";
@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from "motion/react";
 import Linkify from 'linkify-react';
 
 // modular components I made (more or less windows that do things)
+import { initSupabase, retrieveProfile, supabase } from './supabase';
 import ImageUpload from './ImageUpload';
 import CreatePost from "./CreatePost";
 // import EditProfile from './EditProfile';
@@ -71,14 +72,8 @@ const sortBySettings: SortBySetting[] = [
 const MAX_VISUAL_DEPTH = 3;
 const DEFAULT_PFP_URL = '/chat/default_user.svg';
 
-export let supabase: SupabaseClient;
-
 export default function Chat(){
-    // init supabase
-    const projectURL = "https://vtxnhauvmmbwrztpmsuq.supabase.co";
-    const publishableAPIKey = "sb_publishable_fH2b-bBB5OIuJ8jFNtK8Cg_onFY3P5L";
-
-    if (supabase === undefined) supabase = createClient(projectURL, publishableAPIKey);
+    initSupabase();
 
     const [user, setUser] = useState<User | null>(null)
     const [profile, setProfile] = useState<Profile | null>(null)
@@ -114,28 +109,6 @@ export default function Chat(){
     if (!profile) return <SignUp auth={auth}/>
     // Main App
     return <ChatApp auth={auth}/>
-}
-
-export const retrieveProfile = async (user_id: string) => {
-    const { data: profileData, error: profileRetrievalError } = await supabase
-        .from('profiles')
-        .select('username, pfp_path')
-        .eq('id', user_id)
-        .single();
-    if (profileRetrievalError){
-        console.log("Error retrieving user profile::", profileRetrievalError);
-        alert('Error retrieving profile')
-        return null;
-    }
-    let profileWithPFP: Profile = profileData;
-    if (profileData.pfp_path){
-        const { data: pfpData } = await supabase
-            .storage
-            .from("profile_pics")
-            .getPublicUrl(profileData.pfp_path);
-        profileWithPFP = {...profileWithPFP, pfpUrl: pfpData.publicUrl};
-    }
-    return profileWithPFP;
 }
 
 function Login(){
@@ -486,7 +459,7 @@ function MessageBoard({auth}: {auth: AuthContext}) {
         }
     };
     // Function to get posts from the db (requires a value is loaded for currentThread)
-    const getPosts = async () => {
+    const getPosts = useCallback(async () => {
         if (!currentThread || !sortBy) return;  // premature post retrieval: select currentThread first
         // Retrieving a fixed quantity of posts + replies
         const sort_by = sortBy.sql_clause;
@@ -544,7 +517,7 @@ function MessageBoard({auth}: {auth: AuthContext}) {
         });
         // Update the UI state with the posts
         setPosts(data ?? []);
-    };
+    }, [user.id, currentThread, sortBy]);
     // Set the default thread
     useEffect(() => {
         const getGeneral = async () =>{
@@ -563,7 +536,7 @@ function MessageBoard({auth}: {auth: AuthContext}) {
     // Load posts from the default thread on start up
     useEffect(() => {
         getPosts();
-    }, [currentThread, sortBy]);
+    }, [getPosts]);
 
     return <>
     {/* dropdowns */}

@@ -6,6 +6,7 @@ import BackButton from "@/components/BackButton";
 import { motion } from "motion/react";
 import { pieceImages, pieceMovements, Piece, Color } from "./consts.js";
 import { Move } from "./move.js";
+import { board, castlingRights, enPassant, setBoard, setCastlingRights, setEnPassant } from "./gameState.ts";
 
 type Setter<T> = React.Dispatch<React.SetStateAction<T>>
 type PageKey = "SelectGamemode" | "MultiplayerConfiguration" | "Board";
@@ -37,15 +38,12 @@ let chessContext: ChessContext = {
 }
 
 /* Game state */
-export let board: number[][];
 let moveNumber: number = 0;
 let moveIndicators: Move[],
     moveHighlights: Move[],
     premove: Move | null = null;
 let promotionSelection: number | null = null,
     turnToMove: number = Color.WHITE;
-export let castlingRights = 0b1111;  /* WK, WQ, BK, BQ */
-export let enPassant = 0b0000_0000_0000_0000; /* (a5,b5,c5,d5_e5,f5,g5,h5_a4,b4,c4,d4_e4,f4,g4,h4) */
 
 /* Rendering */
 let ctx: CanvasRenderingContext2D,
@@ -67,8 +65,8 @@ function applyDefaults(UIContext: UIContext){
     premove = null;
     promotionSelection = null;
     turnToMove = Color.WHITE;
-    castlingRights = 0b1111;
-    enPassant = 0b0000_0000_0000_0000;
+    setCastlingRights(0b1111);
+    setEnPassant(0b0000_0000_0000_0000);
     UIContext.setGameOverText(`...`);
     UIContext.setMoveHistory([]);
     resetBoard(UIContext);
@@ -349,14 +347,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         resizeCanvas();
         const init = async () => {
             applyDefaults(UIContext);
-            renderInterval = setInterval(() => {
-                if (showRestart){
-                    clearInterval(renderInterval);
-                    return;
-                } else{
-                    render();
-                }
-            }, TIME_BETWEEN_FRAMES);
+            renderInterval = setInterval(render, TIME_BETWEEN_FRAMES);
             // set an interval in multiplayer games to update the latest timestamp connected to the db
             if (chessContext.isMultiplayer){
                 timestampInterval = setInterval(async () => {
@@ -395,6 +386,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             clearInterval(renderInterval);
             clearInterval(timestampInterval);
         };
+    // Set up once per game. UIContext is a new object on every render, so depending on it loops forever
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const clearVisuals = () => {
@@ -1009,14 +1002,6 @@ function findPiece(piece: number) {
     return [];
 }
 
-function setCastlingRights(newCastlingRights: number){
-    castlingRights = newCastlingRights;
-}
-
-function setEnPassant(newEnPassant: number){
-    enPassant = newEnPassant;
-}
-
 /* Database Communication */
 async function sendMove(move: Move){
     if (!chessContext.roomCode) throw new Error('Error sending move, room code is null');
@@ -1127,20 +1112,20 @@ function loadFEN(fen: string, UIContext: UIContext){
     turnToMove = (fields[1].toLowerCase() === "w") ? Color.WHITE : Color.BLACK;
     if (!chessContext.isMultiplayer) chessContext.color = turnToMove as Color;
     // 3. castling availability
-    castlingRights = 0b0000;
+    setCastlingRights(0b0000);
     for (const castlingRight of fields[2]){
         switch (castlingRight){
             case "K":  // white kingside
-                castlingRights |= 0b1000;
+                setCastlingRights(castlingRights | 0b1000);
                 break;
             case "Q":  // white queenside
-                castlingRights |= 0b0100;
+                setCastlingRights(castlingRights | 0b0100);
                 break;
             case "k":  // black kingside
-                castlingRights |= 0b0010;
+                setCastlingRights(castlingRights | 0b0010);
                 break; 
             case "q":  // black queenside
-                castlingRights |= 0b0001;
+                setCastlingRights(castlingRights | 0b0001);
                 break;
             case "-":  // no castling rights
                 break; 
@@ -1148,14 +1133,14 @@ function loadFEN(fen: string, UIContext: UIContext){
     }
     // 4. en passant target square
     const targetSquare = fields[3];
-    enPassant = 0b0000_0000_0000_0000;
+    setEnPassant(0b0000_0000_0000_0000);
     if (targetSquare !== "-"){
         const rank = +fields[3].charAt(1);
         const file = 7 - (fields[3].charCodeAt(0) - 'a'.charCodeAt(0));
         if (rank === 3){
-            enPassant = 1 << file;
+            setEnPassant(1 << file);
         } else if (rank === 6){
-            enPassant = 1 << (8 + file);
+            setEnPassant(1 << (8 + file));
         } else{
             throw new Error(`Invalid FEN string: invalid en passant target square rank: ${rank}`);
         }
@@ -1180,7 +1165,7 @@ function loadFEN(fen: string, UIContext: UIContext){
  * @param setMoveHistory setter for the reactive move history
  */
 function resetBoard(UIContext: UIContext) {
-    board = Array.from({ length: 8 }, () => Array(8).fill(0));
+    setBoard(Array.from({ length: 8 }, () => Array(8).fill(0)));
     // default initial
     const fen = `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`;
     // kiwipete
@@ -1190,7 +1175,7 @@ function resetBoard(UIContext: UIContext) {
     loadFEN(fen, UIContext);
 }
 
-export function isInBounds(rank: number, file: number) {
+function isInBounds(rank: number, file: number) {
     return rank >= 0 && rank <= 7 && file >= 0 && file <= 7;
 }
 

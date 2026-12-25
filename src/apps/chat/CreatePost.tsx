@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { supabase } from "./Chat.tsx"
+import { supabase } from "./supabase"
 // types
 import { type AuthContext, type Thread } from "./Chat";
 // pre-made components

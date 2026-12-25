@@ -1,4 +1,4 @@
-import { board, castlingRights, enPassant  } from "./Chess.tsx";
+import { board, castlingRights, enPassant  } from "./gameState.ts";
 import { Color, Piece } from "./consts.ts";
 
 export class Move {
