@@ -13,7 +13,7 @@ import {
   FileUploadList,
   type FileUploadProps,
 } from "@/components/ui/file-upload";
-import type { Setter } from "./chat";
+import type { Setter } from "./Chat";
 
 export default function ImageUpload({setAttachment}: {setAttachment: Setter<File | null>}) {
   const [isUploading, setIsUploading] = useState(false);

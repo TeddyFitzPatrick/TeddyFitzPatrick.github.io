@@ -1,7 +1,7 @@
 import { useRef } from "react";
-import { supabase } from "./chat.tsx"
+import { supabase } from "./Chat.tsx"
 // types
-import { type AuthContext, type Thread } from "./chat";
+import { type AuthContext, type Thread } from "./Chat";
 // pre-made components
 import { ArrowUp, Paperclip, Upload, X } from "lucide-react";
 import * as React from "react";

@@ -2,16 +2,16 @@ import { type User, createClient, SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useState, useRef, type RefObject } from "react";
 
 // visual stuff and whatnot
-import { ParticlesBack } from "./particles";
+import { ParticlesBack } from "./ParticlesBack";
 import { AnimatePresence, motion } from "motion/react";
 
 // turns links found in messages into react elements
 import Linkify from 'linkify-react';
 
 // modular components I made (more or less windows that do things)
-import ImageUpload from './imageUpload';
-import CreatePost from "./createPost";
-// import EditProfile from './editProfile';
+import ImageUpload from './ImageUpload';
+import CreatePost from "./CreatePost";
+// import EditProfile from './EditProfile';
 
 // Type Definitions
 export type Profile = { 

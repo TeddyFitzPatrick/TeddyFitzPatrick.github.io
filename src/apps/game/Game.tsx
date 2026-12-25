@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { solveWithClingo, countEnclosedTiles } from '../util/game/gamelogic.ts';
+import { solveWithClingo, countEnclosedTiles } from './gamelogic.ts';
 
 /* Rendering params */
 const dogImg = new Image();
@@ -131,7 +131,7 @@ export default function Game() {
     asyncOptimal();
   }
   return <>
-  <div className="flex flex-col items-center justify-center w-screen max-w-screen min-h-screen bg-[url('/game/folder_with_grass/grass2.jpg')]">
+  <div className="flex flex-col items-center justify-center w-full min-h-svh bg-[url('/game/folder_with_grass/grass2.jpg')]">
     <div className="flex w-full justify-center space-x-2 items-center font-bold py-2">
       <button
         className="bg-cyan-500 p-4 rounded-2xl shadow-2xl hover:scale-102"
@@ -226,7 +226,7 @@ function Board(
   }, [canvasRef]);
 
   return <canvas 
-    className="bg-green-600 aspect-square w-[min(95vw,95vh)] h-[min(95vw,95vh)] sm:w-[min(85vw,85vh)] sm:h-[min(85vw,85vh)]"
+    className="bg-green-600 aspect-square w-[min(95vw,calc(100svh-15rem))]"
     ref={canvasRef}
     onClick={handleClick}>
   </canvas>

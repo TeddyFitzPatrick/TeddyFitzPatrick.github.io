@@ -10,8 +10,8 @@ import {
   ResponsiveDialogTitle,
   ResponsiveDialogTrigger,
 } from "@/components/ui/responsive-dialog";
-import { type AuthContext, type Profile, supabase, retrieveProfile } from "./chat";
-import ImageUpload from "./imageUpload";
+import { type AuthContext, type Profile, supabase, retrieveProfile } from "./Chat";
+import ImageUpload from "./ImageUpload";
 
 export default function EditProfile({auth}: {auth: AuthContext}) {
     const user_id = auth.user!.id;

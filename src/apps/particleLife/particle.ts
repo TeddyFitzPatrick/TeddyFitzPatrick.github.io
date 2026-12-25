@@ -1,4 +1,4 @@
-import { type colorMatrix } from './particleLife.tsx';
+import { type colorMatrix } from './ParticleLife.tsx';
 import { simulationVariables } from './simulationParams.ts';
 
 // performance

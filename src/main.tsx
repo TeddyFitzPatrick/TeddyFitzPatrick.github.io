@@ -1,18 +1,19 @@
 // import { StrictMode } from 'react'  <<< Mounts twice on development; not necessarily useful
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
-import Mandelbrot from './util/mandelbrot/mandelbrot.tsx';
+import Mandelbrot from './apps/mandelbrot/Mandelbrot.tsx';
 import './main.css'
 
 import PageNotFound from './pages/PageNotFound.tsx';
 import Landing from './pages/Landing.tsx'
-import Chess from './util/chess/chess.tsx'
-import {BackButton, Sliders} from './util/particleLife/particleLife.tsx';
-import ParticleLife from './util/particleLife/particleLife.tsx';
+import Chess from './apps/chess/Chess.tsx'
+import BackButton from './components/BackButton.tsx';
+import {Sliders} from './apps/particleLife/ParticleLife.tsx';
+import ParticleLife from './apps/particleLife/ParticleLife.tsx';
 
-import Game from './pages/Game.tsx';
-import Chat from './util/chat/chat.tsx';
-import Sheep from './util/sheep/sheep.tsx';
+import Game from './apps/game/Game.tsx';
+import Chat from './apps/chat/Chat.tsx';
+import Sheep from './apps/sheep/Sheep.tsx';
 
 const MIPS_VERCEL_URL = `https://mips-interpreter-web-tan.vercel.app/`;
 
@@ -38,8 +39,8 @@ function App(){
             <Route path="/chess" element={<Chess/>}/>
             <Route path="/plife" element={<><BackButton/><Sliders/><ParticleLife canvasClasses='h-screen'/></>}/> 
             <Route path="/chat" element={<Chat/>}/>
-            <Route path="/game" element={<Game/>}/>
-            <Route path="/mandelbrot" element={<Mandelbrot/>}/>
+            <Route path="/game" element={<><BackButton/><Game/></>}/>
+            <Route path="/mandelbrot" element={<><BackButton/><Mandelbrot/></>}/>
             <Route path="/sheep" element={<Sheep/>}/>
 
             <Route path="/mips" element={<MipsRedirect/>}/>

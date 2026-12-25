@@ -1,8 +1,8 @@
 import { Particle } from './particle.ts';
 import { useEffect, useRef, useState } from "react";
 import { simulationVariables } from './simulationParams.ts';
-import { ArrowLeft, ChevronDown, ChevronUp, Dices, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { ChevronDown, ChevronUp, Dices, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import IconButton from '@/components/IconButton';
 
 // Canvas variables
 let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D;
@@ -288,29 +288,6 @@ export default function ParticleLife({canvasClasses}: {canvasClasses?: string}){
             </IconButton>
         </div>
     </div>
-}
-
-export function BackButton(){
-    const navigate = useNavigate();
-    // the first page of a visit has the key "default", so there is nothing to go back to
-    const isFirstPage = useLocation().key === "default";
-    return <div className="fixed left-1 top-1 z-10 font-roboto">
-        <IconButton label="Go back" onClick={() => isFirstPage ? navigate("/") : navigate(-1)} tooltipPosition="top-full mt-1">
-            <ArrowLeft size={18} className="transition group-hover:scale-110"/>
-        </IconButton>
-    </div>
-}
-
-// Tiny icon button that shows its label as a tooltip
-type IconButtonProps = {label: string, onClick: () => void, tooltipPosition: string, children: React.ReactNode};
-function IconButton({label, onClick, tooltipPosition, children}: IconButtonProps){
-    return <button onClick={onClick} aria-label={label}
-        className="group relative w-7 h-7 shrink-0 flex items-center justify-center rounded-lg text-white backdrop-blur-sm bg-black/60 shadow-xl hover:cursor-pointer touch-manipulation">
-        {children}
-        <span aria-hidden className={`absolute left-0 ${tooltipPosition} whitespace-nowrap rounded-lg bg-slate-900 px-2 py-1 text-xs pointer-events-none opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100`}>
-            {label}
-        </span>
-    </button>
 }
 
 function InteractiveColorGrid({forceMatrix, setForceMatrix}: {forceMatrix: colorMatrix, setForceMatrix: Setter<colorMatrix>}){

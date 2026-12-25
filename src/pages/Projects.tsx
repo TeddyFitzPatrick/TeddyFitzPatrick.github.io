@@ -44,7 +44,7 @@ export default function Projects(){
         },
         {   
             location: "/plife",
-            url: "/psim/pblob.png",
+            url: "/particleLife/pblob.png",
             desc: "PARTICLE LIFE",
             icons: ["ts", "react"]
         },

@@ -1,4 +1,4 @@
-import ParticleLife from "@/util/particleLife/particleLife"
+import ParticleLife from "@/apps/particleLife/ParticleLife"
 
 export default function Hero(){
     return <>

@@ -21,20 +21,27 @@ function Loading() {
     </>
 }
 
+const CONTROLS = [
+    ["Zoom", "Scroll or double-tap"],
+    ["Move", "Drag"],
+    ["Reset", "Reload the page"],
+];
+
 function Controls() {
-    return <>
-        <div className="max-h-screen w-full bg-slate-950 border-2 border-white space-y-2 text-center flex items-center justify-center text-white flex-col px-0 sm:p-4 text-xl">
-            <h1 className="font-extrabold text-2xl max-w-60">
-                Mandelbrot Zoom
-            </h1>
-            <div className="text-wrap text-md max-w-60">
-                Reload to reset. 
-                Double click to zoom on mobile.
-                Mouse wheel or trackpad zoom to zoom.
-                If you're device must support WebGL2.0 (it probably does).
-            </div>
+    return <div className="w-full max-h-screen flex flex-col items-center justify-center p-6 bg-black border-t 2xl:border-t-0 2xl:border-l border-slate-800 font-roboto text-sm text-white">
+        <div className="w-60 space-y-4">
+            <h1 className="text-xl font-bold">Mandelbrot Zoom</h1>
+            <dl className="space-y-2">
+                {CONTROLS.map(([action, how]) => (
+                    <div key={action} className="flex justify-between">
+                        <dt className="font-bold text-purple-400">{action}</dt>
+                        <dd className="text-slate-300">{how}</dd>
+                    </div>
+                ))}
+            </dl>
+            <p className="text-xs text-slate-400">Requires WebGL 2, which most devices support.</p>
         </div>
-    </>
+    </div>
 }
 
 const vertexShaderSource = `#version 300 es
