@@ -1,1 +1,1 @@
-Be as concise as possible
+Be as concise as possible in your communications with the operator

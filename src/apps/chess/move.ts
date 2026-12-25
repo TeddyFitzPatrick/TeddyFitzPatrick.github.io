@@ -10,6 +10,7 @@ export class Move {
     capturedPiece: number;
     priorEnPassant: number;
     priorCastlingRights: number;
+    notation: string = "...";  // standard algebraic notation, set when the move is played
 
     // debug
     isCapture: boolean;

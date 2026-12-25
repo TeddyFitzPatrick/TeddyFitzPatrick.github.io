@@ -1,7 +1,7 @@
 import { ref, set, onDisconnect } from "firebase/database";
 import { WaitFor, GET, UPDATE, REMOVE, database } from "./networking.js";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import BackButton from "@/components/BackButton";
 import { motion } from "motion/react";
 import { pieceImages, pieceMovements, Piece, Color } from "./consts.js";
@@ -83,10 +83,10 @@ export default function Chess(){
         MultiplayerConfiguration: 
             <MultiplayerConfiguration setSelected={setSelected}/>,
         Board: 
-            <Board key={version} setVersion={setVersion}/>
+            <Board key={version} setVersion={setVersion} setSelected={setSelected}/>
     }
     return <>
-    <div className="flex justify-center items-center w-screen h-screen overflow-y-auto bg-slate-800 m-0 p-0" id="body">
+    <div className="flex justify-center items-center-safe w-screen h-screen overflow-y-auto bg-slate-800 m-0 p-0" id="body">
         {pages[selected]}
     </div>
     </>;
@@ -125,6 +125,12 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
     const [hostColor, setHostColor] = useState<Color | null>(null);
 
     const enterRoomCodeRef = useRef<HTMLInputElement | null>(null);
+    const hasLeft = useRef<boolean>(false);
+
+    const goBack = () => {
+        hasLeft.current = true;
+        setSelected("SelectGamemode");
+    }
 
     const selectHostColor = function(colorForHost: Color){
         if (isHosting) return;  // can't change host color after creating the lobby
@@ -158,6 +164,8 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
         await onDisconnect(hostRef).set(false);
         // Wait for the opponent to update the joined status to start the game
         await WaitFor(`chess/rooms/${hostRoomCode}/playerInfo/clientConnected`, true);
+        // Don't pull the host into a game after they went back
+        if (hasLeft.current) return;
         // Player has joined, start the game
         setSelected("Board");
         chessContext = {
@@ -207,24 +215,25 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
         }
     }
     return <>
-    <div className="text-black flex flex-col lg:flex-row space-y-6 lg:space-y-0 bg-white w-[90%] sm:w-3/4 xl:w-3/5 h-fit lg:h-3/5 text-2xl font-bold border-black p-4 sm:p-8 rounded-2xl shadow-2xl">
+    <BackButton onClick={goBack}/>
+    <div className="text-black flex flex-col lg:flex-row space-y-6 lg:space-y-0 bg-white w-[90%] sm:w-3/4 xl:w-3/5 h-fit lg:min-h-3/5 text-2xl font-bold border-black p-4 sm:p-8 rounded-2xl shadow-2xl">
         {/* <!-- HOST --> */}
-        <div className="flex items-center mr-0 lg:mr-6 space-y-4 flex-col w-full lg:w-1/2 h-full border-4 border-black rounded-xl p-4">
+        <div className="flex items-center mr-0 lg:mr-6 space-y-4 flex-col w-full lg:w-1/2 border-4 border-black rounded-xl p-4">
             <h1 className="font-bold text-4xl italic underline">Host Room</h1>
             <div className="w-fit h-fit text-center space-y-4">
                 <h1 className="italic">Pick a color before hosting</h1>
-                <div className="flex flex-row w-full h-full justify-around">
+                <div className="flex flex-row w-full items-start justify-around gap-4">
                     <button 
                         onClick={() => selectHostColor(Color.WHITE)}
                         className={(hostColor === Color.WHITE) ?
-                            `w-36 h-36 bg-white rounded-xl border-cyan-500 border-6 scale-103` :
-                            `w-36 h-36 bg-white rounded-xl border-4 border-aqua hover:scale-101`}>
+                            `w-full max-w-36 aspect-square bg-white rounded-xl border-cyan-500 border-6 scale-103` :
+                            `w-full max-w-36 aspect-square bg-white rounded-xl border-4 border-aqua hover:scale-101`}>
                     </button>
                     <button 
                         onClick={() => selectHostColor(Color.BLACK)} 
                         className={(hostColor === Color.BLACK) ?
-                            `w-36 h-36 bg-black rounded-xl border-cyan-500 border-6 scale-103` :
-                            `w-36 h-36 bg-black rounded-xl border-4 hover:scale-101`}>
+                            `w-full max-w-36 aspect-square bg-black rounded-xl border-cyan-500 border-6 scale-103` :
+                            `w-full max-w-36 aspect-square bg-black rounded-xl border-4 hover:scale-101`}>
                     </button>
                 </div>
             </div>
@@ -239,7 +248,7 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
             </div>
         </div>
         {/* <!-- JOIN --> */}
-        <div className="flex items-center space-y-4 flex-col w-full lg:w-1/2 h-full border-4 border-black rounded-xl p-4 lg:p-4 ">
+        <div className="flex items-center space-y-4 flex-col w-full lg:w-1/2 border-4 border-black rounded-xl p-4 lg:p-4 ">
             <h1 className="font-bold italic text-4xl underline">Join Room</h1>
             <div className="flex flex-col space-y-2 w-full">
                 <input type="text" 
@@ -278,7 +287,7 @@ type UIContext = {
     setGameOverText: Setter<string>,
     setMoveHistory: Setter<Move[]>,
 }
-function Board({setVersion}: {setVersion: Setter<number>}){
+function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelected: Setter<PageKey>}){
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const [showPromotion, setShowPromotion] = useState<boolean>(false);
     const [showRestart, setShowRestart] = useState<boolean>(false);
@@ -386,7 +395,7 @@ function Board({setVersion}: {setVersion: Setter<number>}){
             clearInterval(renderInterval);
             clearInterval(timestampInterval);
         };
-    }, [UIContext, showRestart]);
+    }, []);
 
     const clearVisuals = () => {
         heldPiece.isHolding = false;
@@ -464,9 +473,11 @@ function Board({setVersion}: {setVersion: Setter<number>}){
     }
 
     return <>
+    {/* Hidden while promoting, since that move is still waiting on a selection */}
+    {!chessContext.isMultiplayer && !showPromotion && <BackButton onClick={() => setSelected("SelectGamemode")}/>}
     <div className="flex w-full h-full justify-center items-center">
         {/* Board and move list */}
-        <div className="flex space-y-4 sm:space-y-0 space-x-0 sm:space-x-8 flex-col md:flex-row max-w-screen max-h-screen items-center">
+        <div className="relative flex space-y-4 sm:space-y-0 space-x-0 sm:space-x-8 flex-col md:flex-row max-w-screen max-h-screen items-center">
             <canvas ref={canvasRef} 
                 width="42" 
                 height="42"
@@ -478,6 +489,7 @@ function Board({setVersion}: {setVersion: Setter<number>}){
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
                 />
+            <MobileMoveList moveHistory={moveHistory}/>
             <MoveList UIContext={UIContext}/>
         </div>
         {/* <!-- Restart Window --> */}
@@ -489,59 +501,59 @@ function Board({setVersion}: {setVersion: Setter<number>}){
 }
 
 function MoveList({UIContext}: {UIContext: UIContext}){
-    return <>
-    <div className="bg-slate-600 w-60 h-full rounded-lg p-4 hidden md:flex flex-col max-h-[90vh] space-y-2">
-        <h1 className="font-extrabold text-xl">Move History</h1>
-        <ul className="space-y-2 font-bold text-xl overflow-y-auto scroll-smooth h-fit py-2 border shadow-x rounded-xl">
-            {UIContext.moveHistory.map((move, index) => (
-                <MoveRecord key={index} index={index} move={move} UIContext={UIContext}/>
-            ))}
-        </ul>
-        <div className="w-full flex flex-row space-x-2 items-center bg-slate-800 rounded-xl py-2 shadow-xl justify-center">
-            <p className="text-lg">Turn to move: </p>
-            <div className={`w-8 h-8 shrink-0 ${(UIContext.moveHistory.length % 2 === 0) ? "bg-white" : "bg-black"}`}>
-            </div>
+    const {moveHistory} = UIContext;
+    const latestMoveRef = useRef<HTMLParagraphElement | null>(null);
+    // keep the latest move in view
+    useEffect(() => {
+        latestMoveRef.current?.scrollIntoView({block: "nearest"});
+    }, [moveHistory]);
+
+    return <div className="bg-slate-900 w-60 h-full rounded-xl p-4 hidden md:flex flex-col max-h-[90vh] space-y-3 border border-slate-700 shadow-2xl">
+        <h1 className="font-bold text-lg">Move History</h1>
+        {/* One row per turn: number, White's move, Black's move */}
+        <div className="grid grid-cols-[2rem_1fr_1fr] items-center gap-y-1 text-sm overflow-y-auto scroll-smooth empty:hidden [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]">
+            {moveHistory.map((move, index) => {
+                const isLatest = index === moveHistory.length - 1;
+                return <Fragment key={index}>
+                    {index % 2 === 0 && <p className="text-slate-500">{index / 2 + 1}.</p>}
+                    <p ref={isLatest ? latestMoveRef : null} className={`rounded-md px-2 py-1 ${isLatest ? "bg-slate-700 font-bold text-white" : "text-slate-300"}`}>
+                        {move.notation}
+                    </p>
+                </Fragment>
+            })}
+        </div>
+        <div className="w-full flex flex-row items-center justify-between border-t border-slate-700 pt-3">
+            <p className="text-sm text-slate-400">Turn to move: </p>
+            <div className={`w-5 h-5 shrink-0 rounded-full border-2 border-slate-500 ${(moveHistory.length % 2 === 0) ? "bg-white" : "bg-black"}`}/>
         </div>
     </div>
-    </>
 }
 
-function MoveRecord({index, move, UIContext}: {index: number, move: Move, UIContext: UIContext}){
-    const imageContainerRef = useRef<HTMLDivElement | null>(null);
-    const lastMoveRef = useRef<HTMLLIElement | null>(null);
-    // label the move
-    let moveLabel = "placeholder";
-    if (Math.abs(move.piece) === Piece.WHITE_KING && move.toFile === move.fromFile + 2){
-        moveLabel = "O-O";
-    } else if (Math.abs(move.piece) === Piece.WHITE_KING && move.toFile === move.fromFile - 2){
-        moveLabel = "O-O-O";
-    } else{
-        const fromLabel = getAlgebraicNotation(move.fromRank, move.fromFile);
-        const toLabel = getAlgebraicNotation(move.toRank, move.toFile);
-        moveLabel = `${fromLabel} ↣ ${toLabel}`;
-    }
-    useEffect(()=>{
-        if (!imageContainerRef) return;
-        const imageContainer = imageContainerRef.current;
-        if (!imageContainer) return;
-        const pieceImage = pieceImages.get(move.piece)
-        if (!pieceImage) throw new Error(`Could not get chess piece image for piece=${move.piece}`);
-        imageContainer.appendChild(pieceImage.cloneNode());
-    }, [move.piece]);
-    useEffect(()=>{
-        const lastMove = lastMoveRef.current;
-        if (!lastMove) throw new Error(`Couldn't get last move in rendering move history`);
-        lastMove.scrollIntoView();
-    }, [UIContext.moveHistory]);
+/* The last two turns and whose move it is, for screens too small for MoveList.
+   Positioned absolutely so it never moves the board: below it in portrait, beside it in landscape */
+function MobileMoveList({moveHistory}: {moveHistory: Move[]}){
+    const turns = Array.from({length: Math.ceil(moveHistory.length / 2)}, (_, turn) => moveHistory.slice(2 * turn, 2 * turn + 2));
+    const firstShown = Math.max(0, turns.length - 2);
+    const isWhiteTurn = moveHistory.length % 2 === 0;
 
-    return <li ref={lastMoveRef} className={`w-full flex flex-row text-md tracking-tighter space-x-1 ${(Math.sign(move.piece) === Color.WHITE) ? "text-white" : "text-black"}`}>
-        {/* <div className={`w-7 h-7 shrink-0 shadow-2xl text-red-500 ${Math.sign(move.piece) === 1 ? "bg-white" : "bg-black"}`}/> */}
-        <div className="w-10 h-10 shrink-0" ref={imageContainerRef}/>
-        <div className="w-full flex justify-start flex-row items-center"> 
-            <h1 className="w-9">{index+1}: </h1>
-            <p>{moveLabel}</p>
+    return <div className="md:hidden absolute top-full left-0 w-full flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm
+        landscape:top-0 landscape:left-full landscape:ml-3 sm:landscape:-ml-5 landscape:w-max landscape:min-w-28 landscape:max-w-[calc((100vw-100vh)/2-0.5rem)] landscape:px-2 landscape:text-xs landscape:flex-col-reverse landscape:items-start">
+        <div className="text-slate-300">
+            {firstShown > 0 && <p className="text-slate-500">...</p>}
+            {turns.slice(firstShown).map((turn, i) => (
+                <p key={firstShown + i}>
+                    <span className="text-slate-500">{firstShown + i + 1}.</span>
+                    {turn.map((move, j) => (
+                        <Fragment key={j}> <span className={(move === moveHistory.at(-1)) ? "font-bold text-white" : ""}>{move.notation}</span></Fragment>
+                    ))}
+                </p>
+            ))}
         </div>
-    </li>
+        <div className="flex shrink-0 items-center gap-2 font-bold">
+            <div className={`w-4 h-4 shrink-0 rounded-full border-2 border-slate-500 ${isWhiteTurn ? "bg-white" : "bg-black"}`}/>
+            {isWhiteTurn ? "White" : "Black"} to move
+        </div>
+    </div>
 }
 
 function RestartWindow({setVersion, UIContext}: {setVersion: Setter<number>, UIContext: UIContext}){
@@ -696,6 +708,8 @@ async function releasePiece(rank: number, file: number, UIContext: UIContext){
 }
 
 async function playMove(move: Move, UIContext: UIContext) {
+    // must come first, since it depends on the position before the move
+    move.notation = getNotation(move);
     move.play(setCastlingRights, setEnPassant);
     turnToMove *= -1;
     // Store the move highlight
@@ -720,12 +734,15 @@ async function playMove(move: Move, UIContext: UIContext) {
         const promoPiece = Math.sign(move.piece) * promotionSelection;
         board[move.toRank][move.toFile] = promoPiece;
         move.piece = promoPiece;
+        move.notation += `=${PIECE_LETTERS[promotionSelection]}`;
     }
     heldPiece.isHolding = false;
+    const gameOver = isGameOver(UIContext);
+    if (isChecked(turnToMove)) move.notation += gameOver ? "#" : "+";
     // Record the move
     UIContext.setMoveHistory(hist => [...hist, move]);
     /* The move played ended the game */
-    if (isGameOver(UIContext)){
+    if (gameOver){
         UIContext.setShowRestart(true);
     }
 }
@@ -1165,7 +1182,7 @@ function loadFEN(fen: string, UIContext: UIContext){
 function resetBoard(UIContext: UIContext) {
     board = Array.from({ length: 8 }, () => Array(8).fill(0));
     // default initial
-    const fen = `rnbqkbnr/pPpppppp/8/8/8/8/PPPPPPpP/RNBQKBNR w KQkq - 0 1`;
+    const fen = `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`;
     // kiwipete
     // const fen = `r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -`
     // one-move checkmate
@@ -1183,6 +1200,39 @@ function getFlippedRank(rank: number) {
 
 function getAlgebraicNotation(rank: number, file: number): string{
     return `${String.fromCharCode('a'.charCodeAt(0) + file)}${8 - rank}`;
+}
+
+// Indexed by the absolute value of a Piece; pawns have no letter
+const PIECE_LETTERS = ["", "", "N", "B", "R", "Q", "K"];
+
+/**
+ * Standard algebraic notation for a move that has not been played yet.
+ * Promotions, checks, and checkmates are appended by playMove.
+ */
+function getNotation({fromRank, fromFile, toRank, toFile}: Move): string {
+    const piece = board[fromRank][fromFile];
+    const pieceType = Math.abs(piece);
+    const [file, rank] = getAlgebraicNotation(fromRank, fromFile);
+    const target = getAlgebraicNotation(toRank, toFile);
+    if (pieceType === Piece.WHITE_PAWN) return (fromFile === toFile) ? target : `${file}x${target}`;
+    if (pieceType === Piece.WHITE_KING && Math.abs(toFile - fromFile) === 2) return (toFile > fromFile) ? "O-O" : "O-O-O";
+    // Find identical pieces that could also move to the target square
+    const rivals: Move[] = [];
+    for (let r = 0; r <= 7; r++){
+        for (let f = 0; f <= 7; f++){
+            if (board[r][f] !== piece || (r === fromRank && f === fromFile)) continue;
+            rivals.push(...getLegalMoves(r, f).filter(move => move.toRank === toRank && move.toFile === toFile));
+        }
+    }
+    // Tell them apart by file if possible, then by rank, then by both
+    let origin = "";
+    if (rivals.length > 0){
+        if (rivals.every(rival => rival.fromFile !== fromFile)) origin = file;
+        else if (rivals.every(rival => rival.fromRank !== fromRank)) origin = rank;
+        else origin = file + rank;
+    }
+    const capture = (board[toRank][toFile] !== Piece.EMPTY) ? "x" : "";
+    return PIECE_LETTERS[pieceType] + origin + capture + target;
 }
 
 function moveToAlgebraicNotation(move: Move): string {
@@ -1303,18 +1353,16 @@ function render() {
             ctx.fill();
         }
     }
-    // Render square coordinates
-    const fontSize = Math.trunc(TILE_SIZE/6);
-    ctx.fillStyle="black";
-    ctx.font = `bold ${fontSize}px Arial`;
-    for (let rank = 0; rank <= 7; rank++) {
-        for (let file = 0; file <= 7; file++) {
-            ctx.fillText(
-                getAlgebraicNotation(rank, file),
-                file * TILE_SIZE + 5,
-                getFlippedRank(rank) * TILE_SIZE + TILE_SIZE - 5 
-            );
-        }
+    // Render rank numbers down the left edge and file letters along the bottom
+    const fontSize = Math.trunc(TILE_SIZE/5);
+    ctx.font = `bold ${fontSize}px "Roboto Mono", sans-serif`;
+    for (let i = 0; i <= 7; i++) {
+        const [file, rank] = getAlgebraicNotation(getFlippedRank(i), i);
+        // each label uses the opposite square color
+        ctx.fillStyle = i % 2 === 0 ? LIGHT_SQUARE_COLOR : DARK_SQUARE_COLOR;
+        ctx.fillText(rank, 4, i * TILE_SIZE + fontSize);
+        ctx.fillStyle = i % 2 === 0 ? DARK_SQUARE_COLOR : LIGHT_SQUARE_COLOR;
+        ctx.fillText(file, (i + 1) * TILE_SIZE - ctx.measureText(file).width - 4, 8 * TILE_SIZE - 5);
     }
     // Render the piece held
     if (heldPiece.isHolding) {
