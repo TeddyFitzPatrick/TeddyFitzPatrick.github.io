@@ -13,6 +13,7 @@ import { pieceImages } from "./pieceImages.ts";
 import type { EngineMove, EngineRequest, Level } from "./engine.ts";
 import { Move } from "./move.js";
 import { board, castlingRights, enPassant, setBoard, setCastlingRights, setEnPassant } from "./gameState.ts";
+import { getOpening } from "./openings.ts";
 import { getAllLegalMoves, getLegalMoves, getPositionKey, getPseudoLegalMoves, isChecked, isInBounds } from "./rules.ts";
 
 type Setter<T> = React.Dispatch<React.SetStateAction<T>>
@@ -590,12 +591,13 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             const ctxOrNull = canvas.getContext("2d");
             if (!ctxOrNull) throw new Error(`Could not get 2D rendering context from canvas`);
             ctx = ctxOrNull
-            // Fill the screen, leaving room for the move panel: below the board in portrait, beside it in landscape
+            // Fill the screen, leaving room for the opening's name above or below the board,
+            // and for the move panel: below it in portrait, or beside it in landscape
             const body = document.getElementById("body")!;
             const isPortrait = window.matchMedia("(orientation: portrait)").matches;
             const availableLength = isPortrait
                 ? Math.min(body.offsetWidth - 32, body.offsetHeight - (isLocalGame() ? 236 : 300))
-                : Math.min(body.offsetWidth - 304, body.offsetHeight - 32);
+                : Math.min(body.offsetWidth - 304, body.offsetHeight - 64);
             // whole pixels per square, so that their edges are sharp
             boardLength = 8 * Math.floor(availableLength / 8);
             // Fit the canvas and the chess squares to match the new window dimensions
@@ -832,6 +834,9 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         releasePiece(getFlippedRank(rank), getFlippedFile(file), UIContext);
     }
 
+    // as of the position on the board, which may be an earlier one
+    const opening = getOpening(game.positions.slice(0, (viewed ?? moveHistory.length) + 1).map(({board}) => board));
+
     // what leaving would cost, if anything
     let leaveWarning: string | null = null;
     if (!gameOver && chessContext.isMultiplayer) leaveWarning = "You'll resign the game";
@@ -846,17 +851,21 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     <div onContextMenu={handleContextMenu} className="flex w-full h-full justify-center items-center">
         {/* Board and move list */}
         <div className="relative flex md:landscape:space-x-8 max-w-screen max-h-full items-center">
-            <canvas ref={canvasRef} 
-                width="42" 
-                height="42"
-                className="box-content border-6 sm:border-8 border-slate-900 rounded-xl shadow-2xl ring-1 ring-slate-700"
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onMouseUp={handleMouseUp}
-                onTouchStart={handleTouchStart}
-                onTouchMove={handleTouchMove}
-                onTouchEnd={handleTouchEnd}
-                />
+            <div className="relative">
+                <canvas ref={canvasRef} 
+                    width="42" 
+                    height="42"
+                    className="box-content border-6 sm:border-8 border-slate-900 rounded-xl shadow-2xl ring-1 ring-slate-700"
+                    onMouseDown={handleMouseDown}
+                    onMouseMove={handleMouseMove}
+                    onMouseUp={handleMouseUp}
+                    onTouchStart={handleTouchStart}
+                    onTouchMove={handleTouchMove}
+                    onTouchEnd={handleTouchEnd}
+                    />
+                {/* Above the board on mobile, below it on desktop */}
+                {opening && <p role="status" className="absolute right-0 bottom-full mb-0.5 md:landscape:top-full md:landscape:bottom-auto md:landscape:mt-0.5 md:landscape:mb-0 max-w-full truncate px-1 text-xs leading-5 md:landscape:text-sm md:landscape:leading-5 text-slate-300">{opening}</p>}
+            </div>
             <MobileMoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
             <MoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
         </div>
