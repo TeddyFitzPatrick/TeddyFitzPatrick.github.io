@@ -20,6 +20,11 @@
   letter-spacing: .05em;
   animation: typing 1.5s steps(40, end), blink-caret .75s step-end infinite;
 }
+/* Lock the document while a full-screen app is mounted */
+html:has(.no-page-scroll), html:has(.no-page-scroll) body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 @keyframes typing {
   from { width: 0 }
   to { width: 100% }

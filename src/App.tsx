@@ -23,6 +23,7 @@ export default function App(){
     }
     const layouts = new Map([
         ["default", "font-roboto min-h-screen bg-linear-to-br from-orange-500 to-fuchsia-400 text-white flex flex-col items-center"],
+        ["/chess", "font-roboto text-white"],
         ["/chat", "font-montserrat flex flex-col items-center justify-center w-full min-h-screen"],
         ["/plife", "max-w-screen max-h-screen bg-black"],
         ["/puzzle", "max-w-screen max-h-screen bg-black"],
@@ -30,10 +31,13 @@ export default function App(){
         ["/sheep", ""]
     ]);
 
-    return <div className={`${layouts.has(currentPath) ? layouts.get(currentPath) : layouts.get("default")}`}>
+    // chess invite links (/chess/ABCD) share the chess layout
+    const layoutPath = currentPath.startsWith("/chess/") ? "/chess" : currentPath;
+
+    return <div className={layouts.get(layoutPath) ?? layouts.get("default")}>
         <Routes>
             <Route path="/" element={<Landing/>}/>
-            <Route path="/chess" element={<Chess/>}/>
+            <Route path="/chess/:roomCode?" element={<Chess/>}/>
             <Route path="/plife" element={<><BackButton/><Sliders/><ParticleLife canvasClasses='h-screen'/></>}/> 
             <Route path="/chat" element={<Chat/>}/>
             <Route path="/game" element={<><BackButton/><Game/></>}/>

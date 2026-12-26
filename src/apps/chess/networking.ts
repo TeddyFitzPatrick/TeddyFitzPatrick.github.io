@@ -1,6 +1,6 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "firebase/app";
-import { getDatabase, ref, onValue, get, remove, update, DataSnapshot } from "firebase/database";
+import { getDatabase, ref, onValue, get, remove, update, runTransaction, DataSnapshot } from "firebase/database";
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -33,6 +33,16 @@ export async function REMOVE(path: string) {
 /* UPDATE Data at Path */
 export async function UPDATE(path: string, data: object) {
     return update(ref(database, path), data);
+}
+
+/* Write data only if the path is still empty, so when both players write at once the first one wins */
+export async function SetOnce(path: string, data: unknown) {
+    return runTransaction(ref(database, path), current => current === null ? data : undefined, {applyLocally: false});
+}
+
+/* Call back with the current value (or null) and on every change. Returns a function to stop */
+export function Subscribe<T>(path: string, callback: (data: T | null) => void) {
+    return onValue(ref(database, path), (snapshot: DataSnapshot) => callback(snapshot.val()));
 }
 
 /* Wait on a value to be updated to a specified value in the database */
