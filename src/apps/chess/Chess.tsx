@@ -5,20 +5,24 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import BackButton from "@/components/BackButton";
 import IconButton from "@/components/IconButton";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ChessKing, ChevronLeft, ChevronRight, Flag, Globe, Handshake, Users } from "lucide-react";
+import { Bot, ChessKing, ChessKnight, ChessPawn, ChessQueen, ChevronLeft, ChevronRight, Flag, Globe, Handshake, Users, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
 import { useNavigate, useParams } from "react-router-dom";
-import { pieceImages, pieceMovements, Piece, Color } from "./consts.js";
+import { Piece, Color } from "./consts.js";
+import { pieceImages } from "./pieceImages.ts";
+import type { EngineMove, EngineRequest, Level } from "./engine.ts";
 import { Move } from "./move.js";
 import { board, castlingRights, enPassant, setBoard, setCastlingRights, setEnPassant } from "./gameState.ts";
+import { getAllLegalMoves, getLegalMoves, getPositionKey, getPseudoLegalMoves, isChecked, isInBounds } from "./rules.ts";
 
 type Setter<T> = React.Dispatch<React.SetStateAction<T>>
-type PageKey = "SelectGamemode" | "MultiplayerConfiguration" | "Board";
+type PageKey = "SelectGamemode" | "MultiplayerConfiguration" | "ComputerConfiguration" | "Board";
 type ChessContext = {
     isMultiplayer: boolean,
     isHosting: boolean
     roomCode: string | undefined,
-    color: Color
+    color: Color,
+    computerLevel?: Level  // only when playing against the computer
 }
 type HeldPiece = {
     rank: number;
@@ -39,6 +43,10 @@ let chessContext: ChessContext = {
     isHosting: false,
     roomCode: undefined,
     color: Color.WHITE
+}
+/* Two players sharing the screen, rather than one against an online opponent or the computer */
+function isLocalGame(): boolean {
+    return !chessContext.isMultiplayer && !chessContext.computerLevel;
 }
 
 /* Game state */
@@ -107,15 +115,18 @@ function restoreOnlineGame(linkRoomCode: string | undefined): boolean {
     return true;
 }
 
-/* /chess/local, where online games have their room code. Too long to be mistaken for one */
+/* /chess/local and /chess/computer, where online games have their room code. Too long to be mistaken for one */
 const LOCAL_PATH = "local";
-function setupLocalGame(){
+const COMPUTER_PATH = "computer";
+/* Two players sharing the screen, or one against the computer if given its level */
+function setupOfflineGame(computerLevel?: Level){
     resetSeries();
     chessContext = {
         isMultiplayer: false,
         isHosting: false,
         roomCode: undefined,
-        color: Color.WHITE
+        color: Color.WHITE,
+        computerLevel
     }
 }
 
@@ -165,21 +176,24 @@ function applyDefaults(UIContext: UIContext){
 }
 
 export default function Chess(){
-    // invite links (/chess/ABCD) skip straight to joining the room, and /chess/local to a local game
+    // invite links (/chess/ABCD) skip straight to joining the room, /chess/local to a local game,
+    // and /chess/computer to picking the computer's level
     const {roomCode} = useParams();
     const navigate = useNavigate();
     const [selected, setSelected] = useState<PageKey>(() => {
         if (roomCode?.toLowerCase() === LOCAL_PATH){
-            setupLocalGame();
+            setupOfflineGame();
             return "Board";
         }
+        if (roomCode?.toLowerCase() === COMPUTER_PATH) return "ComputerConfiguration";
         if (restoreOnlineGame(roomCode)) return "Board";
         return roomCode ? "MultiplayerConfiguration" : "SelectGamemode";
     });
     // Show the kind of game in the URL. The online menu has its own, since it's where rooms are made and joined
     useEffect(() => {
         if (selected === "SelectGamemode") navigate("/chess", {replace: true});
-        else if (selected === "Board") navigate(`/chess/${chessContext.isMultiplayer ? chessContext.roomCode : LOCAL_PATH}`, {replace: true});
+        else if (selected === "ComputerConfiguration") navigate(`/chess/${COMPUTER_PATH}`, {replace: true});
+        else if (selected === "Board") navigate(`/chess/${chessContext.roomCode ?? (chessContext.computerLevel ? COMPUTER_PATH : LOCAL_PATH)}`, {replace: true});
     }, [selected, navigate]);
     const [version, setVersion] = useState<number>(0);
     const pages = {
@@ -187,6 +201,8 @@ export default function Chess(){
             <SelectGamemode setSelected={setSelected}/>,
         MultiplayerConfiguration: 
             <MultiplayerConfiguration setSelected={setSelected}/>,
+        ComputerConfiguration:
+            <ComputerConfiguration setSelected={setSelected}/>,
         Board: 
             <Board key={version} setVersion={setVersion} setSelected={setSelected}/>
     }
@@ -200,9 +216,9 @@ export default function Chess(){
     </>;
 };
 
-/* Buttons (or inputs) in rows of two, picked with the arrow keys or WASD, then Enter. Starts on the first.
+/* Buttons (or inputs) in rows, picked with the arrow keys or WASD, then Enter. Starts on the first.
    buttonsRef goes on any element around them */
-function useButtonGrid(){
+function useButtonGrid(columns = 2){
     const buttonsRef = useRef<HTMLDivElement | null>(null);
     const [highlighted, setHighlighted] = useState<number>(0);
     useEffect(() => {
@@ -217,12 +233,12 @@ function useButtonGrid(){
             if (input && !["arrowup", "arrowdown", "arrowright"].includes(key)) return;
             if (input && key === "arrowright" && input.selectionStart !== input.value.length) return;
 
-            const isLeftColumn = highlighted % 2 === 0;
-            // a single pair may be stacked on narrow screens, so up and down move between them too
-            const rowLength = buttons.length === 2 ? 1 : 2;
+            const column = highlighted % columns;
+            // a single row may be stacked on narrow screens, so up and down move along it too
+            const rowLength = buttons.length <= columns ? 1 : columns;
             let next = -1;
-            if (key === "arrowleft" || key === "a") next = isLeftColumn ? -1 : highlighted - 1;
-            else if (key === "arrowright" || key === "d") next = isLeftColumn ? highlighted + 1 : -1;
+            if (key === "arrowleft" || key === "a") next = column > 0 ? highlighted - 1 : -1;
+            else if (key === "arrowright" || key === "d") next = column < columns - 1 ? highlighted + 1 : -1;
             else if (key === "arrowup" || key === "w") next = highlighted - rowLength;
             else if (key === "arrowdown" || key === "s") next = highlighted + rowLength;
             // a focused button already handles Enter by itself
@@ -234,7 +250,7 @@ function useButtonGrid(){
         }
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [highlighted]);
+    }, [highlighted, columns]);
     return {buttonsRef, highlighted, setHighlighted};
 }
 const getGlow = (isHighlighted: boolean) => isHighlighted
@@ -243,22 +259,44 @@ const getGlow = (isHighlighted: boolean) => isHighlighted
 
 function SelectGamemode({setSelected}: {setSelected: Setter<PageKey>}){
     const startLocalGame = (): void => {
-        setupLocalGame();
+        setupOfflineGame();
         setSelected("Board");
     }
-    const gotoMultiplayerConfiguration = (): void => {
-        setSelected("MultiplayerConfiguration");
-    }
-
-    const {buttonsRef, highlighted, setHighlighted} = useButtonGrid();
-
     return <>
     <BackButton hasEscapeKey/>
-    <div ref={buttonsRef} className="flex gap-3 max-sm:portrait:flex-col max-sm:portrait:gap-5 sm:gap-4 lg:gap-6">
-        <GamemodeButton label="Local" onClick={startLocalGame} isHighlighted={highlighted === 0} onHighlight={() => setHighlighted(0)}><Users className="size-full" strokeWidth={1.5}/></GamemodeButton>
-        <GamemodeButton label="Online" onClick={gotoMultiplayerConfiguration} isHighlighted={highlighted === 1} onHighlight={() => setHighlighted(1)}><Globe className="size-full" strokeWidth={1.5}/></GamemodeButton>
-    </div>
+    <GamemodeButtons options={[
+        {label: "Local", Icon: Users, onClick: startLocalGame},
+        {label: "Online", Icon: Globe, onClick: () => setSelected("MultiplayerConfiguration")},
+        {label: "Computer", Icon: Bot, onClick: () => setSelected("ComputerConfiguration")}
+    ]}/>
     </>
+}
+
+function ComputerConfiguration({setSelected}: {setSelected: Setter<PageKey>}){
+    const startGame = (level: Level): void => {
+        setupOfflineGame(level);
+        setSelected("Board");
+    }
+    return <>
+    <BackButton onClick={() => setSelected("SelectGamemode")} hasEscapeKey/>
+    <GamemodeButtons options={[
+        {label: "Easy", Icon: ChessPawn, onClick: () => startGame("easy")},
+        {label: "Medium", Icon: ChessKnight, onClick: () => startGame("medium")},
+        {label: "Hard", Icon: ChessQueen, onClick: () => startGame("hard")}
+    ]}/>
+    </>
+}
+
+/* A row of large buttons, stacked on phones held upright */
+function GamemodeButtons({options}: {options: {label: string, Icon: LucideIcon, onClick: () => void}[]}){
+    const {buttonsRef, highlighted, setHighlighted} = useButtonGrid(options.length);
+    return <div ref={buttonsRef} className="flex gap-3 max-sm:portrait:flex-col max-sm:portrait:gap-5 sm:gap-4 lg:gap-6">
+        {options.map(({label, Icon, onClick}, index) => (
+            <GamemodeButton key={label} label={label} onClick={onClick} isHighlighted={highlighted === index} onHighlight={() => setHighlighted(index)}>
+                <Icon className="size-full" strokeWidth={1.5}/>
+            </GamemodeButton>
+        ))}
+    </div>
 }
 
 type GamemodeButtonProps = {
@@ -272,7 +310,7 @@ function GamemodeButton({label, onClick, isHighlighted, onHighlight, children}: 
     return <motion.button whileTap={{ scale: 0.97 }} onClick={onClick} onFocus={onHighlight}
         // focus follows the mouse, so there's only ever one glowing button
         onMouseEnter={(event) => event.currentTarget.focus()}
-        className={`flex aspect-square w-36 max-sm:portrait:w-[min(16rem,38dvh)] sm:w-48 lg:w-64 2xl:w-80 flex-col items-center justify-center gap-4 2xl:gap-6 rounded-xl border bg-slate-900 outline-none transition duration-200 hover:cursor-pointer ${getGlow(isHighlighted)}`}>
+        className={`flex aspect-square w-36 max-sm:portrait:w-[min(16rem,26dvh)] sm:w-48 lg:w-64 2xl:w-80 flex-col items-center justify-center gap-4 2xl:gap-6 rounded-xl border bg-slate-900 outline-none transition duration-200 hover:cursor-pointer ${getGlow(isHighlighted)}`}>
         <span className={`size-8 max-sm:portrait:size-16 lg:size-12 2xl:size-16 transition-colors ${isHighlighted ? "text-cyan-300" : "text-slate-400"}`}>{children}</span>
         <span className="text-lg max-sm:portrait:text-2xl lg:text-2xl 2xl:text-3xl font-bold text-white">{label}</span>
     </motion.button>
@@ -556,7 +594,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             const body = document.getElementById("body")!;
             const isPortrait = window.matchMedia("(orientation: portrait)").matches;
             const availableLength = isPortrait
-                ? Math.min(body.offsetWidth - 32, body.offsetHeight - (chessContext.isMultiplayer ? 300 : 236))
+                ? Math.min(body.offsetWidth - 32, body.offsetHeight - (isLocalGame() ? 236 : 300))
                 : Math.min(body.offsetWidth - 304, body.offsetHeight - 32);
             // whole pixels per square, so that their edges are sharp
             boardLength = 8 * Math.floor(availableLength / 8);
@@ -580,6 +618,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
                 saveOnlineGame();
                 movesLoaded = replayMoves(UIContext);
             } else sessionStorage.removeItem(ONLINE_GAME_KEY);
+            if (chessContext.computerLevel) engine = new Worker(new URL("./engine.worker.ts", import.meta.url), {type: "module"});
             // redraw in step with the screen, whatever its refresh rate
             const renderFrame = () => {
                 animationFrame = requestAnimationFrame(renderFrame);
@@ -600,10 +639,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             // timestampInterval = setInterval(() => {
             //     setMoveHistory(h => [...h, algebraicNotationToMove("e2e4")]);
             // }, 250);
-            if (chessContext.isMultiplayer){
-                await movesLoaded;
-                if (!thisGame.isOver && turnToMove !== chessContext.color) await receiveMove(UIContext);
-            }
+            if (chessContext.isMultiplayer) await movesLoaded;
+            if (!isLocalGame() && !thisGame.isOver && turnToMove !== chessContext.color) await receiveMove(UIContext);
         }
         init();
 
@@ -622,6 +659,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         // clean up on chess board unmount
         return () => {
             game.isOver = true;
+            engine?.terminate();
+            engine = null;
             resizeObserver.disconnect();
             cancelAnimationFrame(animationFrame);
             clearInterval(timestampInterval);
@@ -653,7 +692,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
-    // Look back through an online game's moves
+    // Look back through the game's moves, except in local games
     const step = (direction: -1 | 1) => {
         // a move waiting on its promotion piece isn't a position yet
         if (showPromotion) return;
@@ -663,7 +702,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     }
     useEffect(() => {
         // the leave dialog uses the arrow keys too
-        if (!chessContext.isMultiplayer || isLeaving) return;
+        if (isLocalGame() || isLeaving) return;
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.ctrlKey || event.metaKey || event.altKey) return;
             if (event.key === "ArrowLeft") step(-1);
@@ -672,7 +711,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
     });
-    const review: Review | null = chessContext.isMultiplayer ? {
+    const review: Review | null = !isLocalGame() ? {
         canGoBack: moveHistory.length > 0 && viewed !== 0 && !showPromotion,
         canGoForward: viewed !== null && !showPromotion,
         step
@@ -959,7 +998,7 @@ function MobileMoveList({moveHistory, viewed, review, gameOver, actions}: MovePa
 /* Wins and draws across rematches, shown once a game has finished */
 function SeriesScore({isShort = false}: {isShort?: boolean}){
     if (series[0] + series[1] === 0) return null;
-    const [firstName, secondName] = chessContext.isMultiplayer ? ["You", "Opponent"] : ["White", "Black"];
+    const [firstName, secondName] = isLocalGame() ? ["White", "Black"] : ["You", chessContext.isMultiplayer ? "Opponent" : "Computer"];
     return <p className="whitespace-nowrap text-xs text-slate-400">
         {firstName} <span className="text-sm font-bold text-white">{series[0]} – {series[1]}</span>{!isShort && ` ${secondName}`}
     </p>
@@ -969,7 +1008,7 @@ type GameActions = {
     resignLabel: string,
     drawOffer: "sent" | "received" | null,
     resign: () => void,
-    draw: () => void,  // offers a draw online, or accepts one that was offered
+    draw: (() => void) | null,  // offers a draw online, or accepts one that was offered. The computer doesn't take draws
     declineDraw: () => void,
     claimCountdown: number | null,  // seconds until a disconnected opponent's game can be claimed
     claimWin: () => void
@@ -1054,10 +1093,10 @@ function useGameActions(UIContext: UIContext): GameActions | null {
 
     if (UIContext.showRestart || UIContext.showPromotion) return null;
     if (!chessContext.isMultiplayer) return {
-        resignLabel: `${turnToMove === Color.WHITE ? "White" : "Black"} resigns?`,
+        resignLabel: isLocalGame() ? `${turnToMove === Color.WHITE ? "White" : "Black"} resigns?` : "Resign?",
         drawOffer: null,
-        resign: () => applyResult({reason: "resignation", winner: getColorName(-turnToMove)}, UIContext),
-        draw: () => applyResult({reason: "agreement"}, UIContext),
+        resign: () => applyResult({reason: "resignation", winner: getColorName(isLocalGame() ? -turnToMove : -chessContext.color)}, UIContext),
+        draw: isLocalGame() ? () => applyResult({reason: "agreement"}, UIContext) : null,
         declineDraw: () => {},
         claimCountdown: null,
         claimWin: () => {}
@@ -1086,7 +1125,7 @@ function applyResult({reason, winner}: GameResult, UIContext: UIContext){
 /* Remounted after every move, which cancels an unanswered confirmation */
 function GameControls({resignLabel, drawOffer, resign, draw, declineDraw, claimCountdown, claimWin}: GameActions){
     const [confirming, setConfirming] = useState<"resign" | "draw" | null>(null);
-    if (drawOffer === "received") return <ControlPrompt text="Draw offered" yes="Accept" no="Decline" onYes={draw} onNo={declineDraw}/>;
+    if (drawOffer === "received" && draw) return <ControlPrompt text="Draw offered" yes="Accept" no="Decline" onYes={draw} onNo={declineDraw}/>;
     if (claimCountdown !== null) return <div className="flex flex-wrap items-center justify-end gap-2 text-xs font-bold landscape:justify-start">
         <p role="status">Opponent disconnected</p>
         <button onClick={claimWin} disabled={claimCountdown > 0}
@@ -1094,12 +1133,13 @@ function GameControls({resignLabel, drawOffer, resign, draw, declineDraw, claimC
             Claim win{claimCountdown > 0 && ` in ${claimCountdown}s`}
         </button>
     </div>;
-    if (confirming) return <ControlPrompt text={confirming === "resign" ? resignLabel : "Agree to a draw?"} yes="Yes" no="No"
-        onYes={confirming === "resign" ? resign : draw} onNo={() => setConfirming(null)}/>;
+    const confirmed = confirming === "resign" ? resign : draw;
+    if (confirming && confirmed) return <ControlPrompt text={confirming === "resign" ? resignLabel : "Agree to a draw?"} yes="Yes" no="No"
+        onYes={confirmed} onNo={() => setConfirming(null)}/>;
     return <div className="ml-auto flex items-center gap-2 landscape:max-md:ml-0">
         {drawOffer === "sent"
             ? <p className="text-xs text-slate-400">Draw offered</p>
-            : <IconButton label={chessContext.isMultiplayer ? "Offer draw" : "Draw"} tooltipPosition="bottom-full mb-1"
+            : draw && <IconButton label={chessContext.isMultiplayer ? "Offer draw" : "Draw"} tooltipPosition="bottom-full mb-1"
                 // both local players share the screen, so make sure they both agree
                 onClick={() => chessContext.isMultiplayer ? draw() : setConfirming("draw")}>
                 <Handshake size={16}/>
@@ -1169,7 +1209,9 @@ function useGameOver(isOver: boolean, result: string, setVersion: Setter<number>
         buttonLabel: "Play again",
         isWaiting: false,
         playAgain: () => {
-            chessContext = {...chessContext, color: Color.WHITE};
+            // take turns being White against the computer
+            const isBlackNext = !isLocalGame() && chessContext.color === Color.WHITE;
+            chessContext = {...chessContext, color: isBlackNext ? Color.BLACK : Color.WHITE};
             setVersion(v => v + 1);
         }
     }
@@ -1269,8 +1311,7 @@ function pickupPiece(rank: number, file: number, showPromotion: boolean, showRes
     // Get the piece clicked
     const pieceClicked = board[rank][file];
     if (pieceClicked === Piece.EMPTY) return;
-    if ((!chessContext.isMultiplayer && Math.sign(pieceClicked) !== Math.sign(turnToMove))||
-        (chessContext.isMultiplayer && Math.sign(pieceClicked) !== Math.sign(chessContext.color))) return;
+    if (Math.sign(pieceClicked) !== (isLocalGame() ? turnToMove : chessContext.color)) return;
     // Record the piece being picked up
     heldPiece.isHolding = true;
     heldPiece.rank = rank;
@@ -1290,8 +1331,8 @@ async function releasePiece(rank: number, file: number, UIContext: UIContext){
         return;
     }
     const gameOver = await playMove(move, UIContext);
-    // receive and play the opponent's move (multiplayer)
-    if (chessContext.isMultiplayer){
+    // receive and play the opponent's move (online or the computer)
+    if (!isLocalGame()){
         await sendMove(move);
         if (!gameOver) await receiveMove(UIContext);
     } 
@@ -1358,7 +1399,7 @@ function endGame(text: string, winner: Color | null, UIContext: UIContext) {
     moveIndicators = [];
     premove = null;
     // Add to the series score
-    const firstPlayer = chessContext.isMultiplayer ? chessContext.color : Color.WHITE;
+    const firstPlayer = isLocalGame() ? Color.WHITE : chessContext.color;
     if (winner === null) series = [series[0] + 0.5, series[1] + 0.5];
     else if (winner === firstPlayer) series = [series[0] + 1, series[1]];
     else series = [series[0], series[1] + 1];
@@ -1386,9 +1427,7 @@ function getEnding(): {text: string, winner: Color | null} | null {
 
 /* Records the current position and returns how many times it has come up this game */
 function countPosition(): number {
-    // en passant only makes a position different if it can actually be played
-    const canEnPassant = getAllLegalMoves(turnToMove).some(move => move.isEnPassant);
-    const position = [board, turnToMove, castlingRights, canEnPassant ? enPassant : 0].join("|");
+    const position = getPositionKey(turnToMove);
     const count = (game.positionCounts.get(position) ?? 0) + 1;
     game.positionCounts.set(position, count);
     return count;
@@ -1402,10 +1441,6 @@ function isInsufficientMaterial(): boolean {
     if (pieces.length === 1 && pieces[0].type === Piece.WHITE_KNIGHT) return true;
     // any number of bishops, as long as they're all on the same color squares
     return pieces.every(({type, squareColor}) => type === Piece.WHITE_BISHOP && squareColor === pieces[0].squareColor);
-}
-
-function getAllLegalMoves(color: number): Move[] {
-    return board.flatMap((row, rank) => row.flatMap((piece, file) => Math.sign(piece) === color ? getLegalMoves(rank, file) : []));
 }
 
 function isPremoving() {
@@ -1454,185 +1489,10 @@ function isPlayableMove(move: Move) {
 //     }
 // }
 
-function getLegalMoves(fromRank: number, fromFile: number) {
-    // Get the set of all moves possible for a piece at a given rank and file
-    const legalMoves = [];
-    /* Remove moves that put the king in check */
-    const piece = board[fromRank][fromFile];
-    for (const move of getPseudoLegalMoves(fromRank, fromFile)) {
-        // Temporary play the move
-        move.play(setCastlingRights, setEnPassant);
-        /* Check all legal moves available to the opponent to see if any capture the king */
-        if (!isChecked(Math.sign(piece))) legalMoves.push(move);
-        // Undo the move
-        move.undo(setCastlingRights, setEnPassant);
-    }
-    return legalMoves;
-}
-
-/* Premoves may also land on the player's own pieces, to recapture if the opponent takes them */
-function getPseudoLegalMoves(fromRank: number, fromFile: number, isPremove = false) {
-    // Get the set of all moves of a piece at a given rank and file
-    const piece = board[fromRank][fromFile];
-    const color = Math.sign(piece);
-    const allMoves: Move[] = [];
-    if (piece === Piece.EMPTY) return allMoves;
-    /* Bishops, Rooks, and Queens have the same sliding-move behavior */
-    if (Math.abs(piece) === Piece.WHITE_BISHOP ||
-        Math.abs(piece) === Piece.WHITE_ROOK ||
-        Math.abs(piece) === Piece.WHITE_QUEEN) {
-        allMoves.push(...getSlidingMoves(fromRank, fromFile, isPremove));
-    }
-    /* Knights and kings don't slide, but move adjacently */
-    if (Math.abs(piece) === Piece.WHITE_KNIGHT ||
-        Math.abs(piece) === Piece.WHITE_KING) {
-        allMoves.push(...getAdjacentMoves(fromRank, fromFile, isPremove));
-    }
-    /* Pawns have more complicated moves */
-    if (Math.abs(piece) === Piece.WHITE_PAWN) {
-        const forward = (color === Color.WHITE) ? -1 : 1;
-        const startRank = (color === Color.WHITE) ? 6 : 1;
-        // Move forward 1
-        if (isInBounds(fromRank+forward, fromFile) && board[fromRank + forward][fromFile] == Piece.EMPTY) {
-            allMoves.push(new Move(fromRank, fromFile, fromRank + forward, fromFile));
-        }
-        // Move forward 2
-        if (fromRank === startRank &&
-            board[fromRank + forward][fromFile] === Piece.EMPTY &&
-            board[fromRank + 2 * forward][fromFile] === Piece.EMPTY) {
-            allMoves.push(new Move(fromRank, fromFile, fromRank + 2 * forward, fromFile));
-        }
-        // Captures
-        for (const df of [-1, 1]) {
-            if (!isInBounds(fromRank + forward, fromFile + df)) continue;
-            // opponent piece diagonal = capture move
-            if (isPremove || Math.sign(board[fromRank + forward][fromFile + df]) === -color) {
-                allMoves.push(new Move(fromRank, fromFile, fromRank + forward, fromFile + df));
-                continue;
-            }
-            // en passant
-            if (color === Color.WHITE &&
-                fromRank === 3 &&
-                board[fromRank][fromFile+df] === Piece.BLACK_PAWN &&
-                (enPassant & 1 << 15-(fromFile+df))){
-                allMoves.push(new Move(fromRank, fromFile, fromRank + forward, fromFile + df))
-            } else if (color === Color.BLACK &&
-                fromRank === 4 &&
-                board[fromRank][fromFile+df] === Piece.WHITE_PAWN &&
-                (enPassant & 1 << 7-(fromFile+df))){
-                allMoves.push(new Move(fromRank, fromFile, fromRank + forward, fromFile + df))
-            }
-        }
-    }
-    /* Castling Moves */
-    if (piece === Piece.WHITE_KING) {
-        // White Kingside Castling (O-O)
-        if ((castlingRights & 0b1000) && board[7][7] === Piece.WHITE_ROOK && canCastle(Color.WHITE, [[7, 4], [7, 5], [7, 6]], [[7, 5], [7, 6]])){
-            allMoves.push(new Move(fromRank, fromFile, 7, 6));
-        }
-        // White Queenside Castling (O-O-O)
-        if ((castlingRights & 0b0100) && board[7][0] === Piece.WHITE_ROOK && canCastle(Color.WHITE, [[7, 2], [7, 3], [7, 4]], [[7, 1], [7, 2], [7, 3]])){
-            allMoves.push(new Move(fromRank, fromFile, 7, 2));
-        }
-    }
-    if (piece === Piece.BLACK_KING){
-        // Black Kingside Castling (O-O)
-        if ((castlingRights & 0b0010) && board[0][7] === Piece.BLACK_ROOK && canCastle(Color.BLACK, [[0, 4], [0, 5], [0, 6]], [[0, 5], [0, 6]])){
-            allMoves.push(new Move(fromRank, fromFile, 0, 6));
-        }
-        // Black Queenside Castling (O-O-O)
-        if ((castlingRights & 0b0001) && board[0][0] === Piece.BLACK_ROOK && canCastle(Color.BLACK, [[0, 2], [0, 3], [0, 4]], [[0, 1], [0, 2], [0, 3]])){
-            allMoves.push(new Move(fromRank, fromFile, 0, 2));
-        }
-    }
-    return allMoves;
-}
-
-function getSlidingMoves(fromRank: number, fromFile: number, isPremove: boolean) {
-    const slidingMoves = [];
-    const piece = board[fromRank][fromFile];
-    for (const [dr, df] of pieceMovements[Math.abs(piece)] as Array<[number, number]>) {
-        let newRank = fromRank + dr;
-        let newFile = fromFile + df;
-        while (
-            isInBounds(newRank, newFile) &&
-            (isPremove || Math.sign(board[newRank][newFile]) !== Math.sign(piece))
-        ) {
-            // Move to empty square
-            slidingMoves.push(new Move(fromRank, fromFile, newRank, newFile));
-            // Blocked by a piece
-            if (board[newRank][newFile] != Piece.EMPTY) break;
-            // Check the next move
-            newRank += dr;
-            newFile += df;
-        }
-    }
-    return slidingMoves;
-}
-
-function getAdjacentMoves(fromRank: number, fromFile: number, isPremove: boolean) {
-    const adjacentMoves = [];
-    const piece = board[fromRank][fromFile];
-    // Adjacent king moves
-    for (const [dr, df] of pieceMovements[Math.abs(piece)] as Array<[number, number]>){
-        const newRank = fromRank + dr;
-        const newFile = fromFile + df;
-        if (
-            isInBounds(newRank, newFile) &&
-            (isPremove || Math.sign(board[newRank][newFile]) != Math.sign(piece))
-        ) {
-            adjacentMoves.push(new Move(fromRank, fromFile, newRank, newFile));
-        }
-    }
-    return adjacentMoves;
-}
-
-function canCastle(color: number, attackedSquares: Array<[number, number]>, emptySquares: Array<[number, number]>) {
-    for (const [r, f] of attackedSquares) {
-        if (isAttacked(r, f, color, true)) return false;
-    }
-    for (const [r, f] of emptySquares) {
-        if (board[r][f] != Piece.EMPTY) return false;
-    }
-    return true;
-}
-
-function isChecked(color: number){
-    const kingPos = findPiece(color * Piece.WHITE_KING);
-    return isAttacked(kingPos[0], kingPos[1], color);
-}
-
-function isAttacked(rank: number, file: number, color: number, castleCheck = false) {
-    const attackedSquares = Array.from({ length: 8 }, () => Array(8).fill(false));
-    for (let rank=0; rank <= 7; rank++){
-        for (let file=0; file <= 7; file++){
-            const piece = board[rank][file];
-            // Ignore castling moves in response to castling to avoid infinite recursion
-            if (castleCheck && Math.abs(piece) === Piece.WHITE_KING) continue;
-            if (Math.sign(piece) !== color){
-                const opponentMoves = getPseudoLegalMoves(rank, file);
-                for (const move of opponentMoves){
-                    attackedSquares[move.toRank][move.toFile] = true;
-                }
-            }
-        }
-    }
-    return attackedSquares[rank][file];
-}
-
-function findPiece(piece: number) {
-    for (let searchRank = 0; searchRank <= 7; searchRank++) {
-        for (let searchFile = 0; searchFile <= 7; searchFile++) {
-            if (board[searchRank][searchFile] === piece) {
-                return [searchRank, searchFile];
-            }
-        }
-    }
-    return [];
-}
-
 /* Database Communication */
 async function sendMove(move: Move){
+    // the computer is given the whole position when it's asked for a move
+    if (chessContext.computerLevel) return;
     if (!chessContext.roomCode) throw new Error('Error sending move, room code is null');
     // The game ended before a promotion piece was picked, so the move was never finished
     if (Math.abs(move.piece) === Piece.WHITE_PAWN && (move.toRank === 0 || move.toRank === 7)) return;
@@ -1675,12 +1535,39 @@ async function replayMoves(UIContext: UIContext) {
     thisGame.isLoading = false;
 }
 
+/* The computer opponent, which thinks in a worker so that the page stays responsive */
+let engine: Worker | null = null;
+const MIN_THINKING_TIME = 500;  // ms, so that quick replies don't feel abrupt
+async function getComputerMove(level: Level): Promise<MoveRecord> {
+    const worker = engine;
+    if (!worker) throw new Error("The computer's worker isn't running");
+    const request: EngineRequest = {
+        board, turnToMove, castlingRights, enPassant, level,
+        seenPositions: [...game.positionCounts.keys()]
+    };
+    // never settles if the player leaves, which terminates the worker
+    const reply = new Promise<EngineMove>((resolve, reject) => {
+        worker.onmessage = ({data}: MessageEvent<EngineMove>) => resolve(data);
+        worker.onerror = ({message}) => reject(new Error(`The computer failed to move: ${message}`));
+    });
+    worker.postMessage(request);
+    const [{from, to, promotion}] = await Promise.all([reply, new Promise(resolve => setTimeout(resolve, MIN_THINKING_TIME))]);
+    return {
+        playedBy: getColorName(-chessContext.color),
+        move: getAlgebraicNotation(...from) + getAlgebraicNotation(...to),
+        promotionSelection: promotion
+    };
+}
+
+/* Waits for the opponent's move, then plays it along with any premove */
 async function receiveMove(UIContext: UIContext) {
     const thisGame = game;
     promotionSelection = null;
     // Wait to receive the opponent's response
     const opponentMovePath = `${getGamePath()}/moves/${moveNumber}`;
-    const received = await WaitFor(opponentMovePath) as MoveRecord;
+    const received = chessContext.computerLevel
+        ? await getComputerMove(chessContext.computerLevel)
+        : await WaitFor(opponentMovePath) as MoveRecord;
     if (thisGame.isOver) return;
     const receivedMove: Move = algebraicNotationToMove(received.move);
     promotionSelection = received.promotionSelection ?? null;
@@ -1763,7 +1650,7 @@ function loadFEN(fen: string, UIContext: UIContext){
     }
     // 2. active
     turnToMove = (fields[1].toLowerCase() === "w") ? Color.WHITE : Color.BLACK;
-    if (!chessContext.isMultiplayer) chessContext.color = turnToMove as Color;
+    if (isLocalGame()) chessContext.color = turnToMove as Color;
     // 3. castling availability
     setCastlingRights(0b0000);
     for (const castlingRight of fields[2]){
@@ -1826,10 +1713,6 @@ function resetBoard(UIContext: UIContext) {
     // one-move checkmate
     // const fen = `rnrrkbnr/pPpp1ppp/8/4p2Q/2B1P3/8/PPPP1PPP/RRRRKBNR w KQkq - 3 3`;
     loadFEN(fen, UIContext);
-}
-
-function isInBounds(rank: number, file: number) {
-    return rank >= 0 && rank <= 7 && file >= 0 && file <= 7;
 }
 
 /* Black sees the board turned around, so both ranks and files are reversed.
