@@ -1,11 +1,11 @@
-import { ref, set, onDisconnect } from "firebase/database";
-import { WaitFor, GET, UPDATE, REMOVE, SetOnce, Subscribe, database } from "./networking.js";
+import { ref, set, onDisconnect, onValue } from "firebase/database";
+import { WaitFor, GET, UPDATE, REMOVE, SetOnce, Subscribe, Load, database } from "./networking.js";
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import BackButton from "@/components/BackButton";
 import IconButton from "@/components/IconButton";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ChessKing, Flag, Globe, Handshake, Users } from "lucide-react";
+import { ChessKing, ChevronLeft, ChevronRight, Flag, Globe, Handshake, Users } from "lucide-react";
 import { motion } from "motion/react";
 import { useNavigate, useParams } from "react-router-dom";
 import { pieceImages, pieceMovements, Piece, Color } from "./consts.js";
@@ -42,23 +42,36 @@ let chessContext: ChessContext = {
 }
 
 /* Game state */
+type Position = {board: number[][], move: Move | null};  // and the move that led to it
 type Game = {
     isOver: boolean,
+    isLoading: boolean,                   // still replaying the moves played before rejoining (online only)
     halfMoveClock: number,                // moves since the last capture or pawn move
     positionCounts: Map<string, number>,
+    positions: Position[],                // the start, then after every move
     drawOffer: string | null              // color offering a draw (online only)
 };
-const newGame = (): Game => ({isOver: false, halfMoveClock: 0, positionCounts: new Map(), drawOffer: null});
+const newGame = (): Game => ({isOver: false, isLoading: false, halfMoveClock: 0, positionCounts: new Map(), positions: [], drawOffer: null});
 // Replaced every game, so async code can hold onto its own game and tell when it has ended
 let game: Game = newGame();
 let moveNumber: number = 0;
+// Which of the game's positions is being looked back at, or null for the current one
+let viewedPosition: number | null = null;
+// The move being animated while stepping through the game: the one that led to this position, played or undone
+let slide: {position: number, isUndo: boolean, startTime: number} | null = null;
 // Games are numbered within a room, so a rematch never sees the previous game's data
 let gameNumber: number = 0;
 // [you, opponent] online, [White, Black] locally
 let series: [number, number] = [0, 0];
 let moveIndicators: Move[],
-    moveHighlights: Move[],
+    lastMove: Move | null = null,
     premove: Move | null = null;
+/* Squares and arrows drawn with the right mouse button. A square is an arrow that ends where it starts.
+   Cleared by left clicking the board, or once either player moves */
+type Square = {rank: number, file: number};
+type Annotation = {from: Square, to: Square};
+let annotations: Annotation[] = [],
+    drawing: Annotation | null = null;  // while the right button is held
 let promotionSelection: number | null = null,
     turnToMove: number = Color.WHITE;
 
@@ -68,39 +81,106 @@ let ctx: CanvasRenderingContext2D,
     TILE_SIZE: number;
 const LIGHT_SQUARE_COLOR = "rgb(173, 189, 143)";
 const DARK_SQUARE_COLOR = "rgb(111, 143, 114)";
-// const LIGHT_SQUARE_COLOR = "rgb(227, 193, 111)";
-// const DARK_SQUARE_COLOR = "rgb(184, 139, 74)";
-const LIGHT_HIGHLIGHT_COLOR = "rgba(173, 216, 230, 0.8)";
-const DARK_HIGHLIGHT_COLOR = "rgba(4, 2, 115, 0.5)";
-const MOVE_INDICATOR_COLOR = "rgba(57, 220, 57, 0.5)";
+// the last move, by who played it
+const LAST_MOVE_COLOR = "rgba(95, 185, 200, 0.5)";
+const MOVE_INDICATOR_COLOR = "rgba(15, 23, 42, 0.4)";
 const PREMOVE_INDICATOR_COLOR = "rgba(254, 57, 57, 0.5)";
-const TIME_BETWEEN_FRAMES = 1_000 / 64;
+const SLIDE_TIME = 180;  // ms
+const ANNOTATION_COLOR = "rgba(0, 190, 225, 0.9)";
 
 function resetSeries(){
     gameNumber = 0;
     series = [0, 0];
 }
 
+/* The online game this tab is playing, kept in session storage so that reloading the page returns to it.
+   The series is the score from before this game, since replaying a finished game scores it again */
+const ONLINE_GAME_KEY = "chessOnlineGame";
+function saveOnlineGame(){
+    sessionStorage.setItem(ONLINE_GAME_KEY, JSON.stringify({chessContext, gameNumber, series}));
+}
+/* Returns whether there was a game to go back to. Links to other rooms take priority over it */
+function restoreOnlineGame(linkRoomCode: string | undefined): boolean {
+    const saved = JSON.parse(sessionStorage.getItem(ONLINE_GAME_KEY) ?? "null");
+    if (!saved || (linkRoomCode && linkRoomCode.toUpperCase() !== saved.chessContext.roomCode)) return false;
+    ({chessContext, gameNumber, series} = saved);
+    return true;
+}
+
+/* /chess/local, where online games have their room code. Too long to be mistaken for one */
+const LOCAL_PATH = "local";
+function setupLocalGame(){
+    resetSeries();
+    chessContext = {
+        isMultiplayer: false,
+        isHosting: false,
+        roomCode: undefined,
+        color: Color.WHITE
+    }
+}
+
+function recordPosition(move: Move | null){
+    game.positions.push({board: board.map(row => [...row]), move});
+}
+function viewPosition(index: number | null, UIContext: UIContext){
+    viewedPosition = index;
+    UIContext.setViewed(index);
+    annotations = [];
+    drawing = null;
+    slide = null;
+}
+/* Shows the position one move before or after the one on the board, sliding the pieces there */
+function stepPosition(direction: -1 | 1, UIContext: UIContext){
+    const latest = game.positions.length - 1;
+    const current = viewedPosition ?? latest;
+    const next = current + direction;
+    if (next < 0 || next > latest) return;
+    const position = Math.max(current, next);
+    const now = performance.now();
+    // turning around partway through a slide carries on from where the pieces are
+    const isTurningAround = slide?.position === position;
+    const elapsed = isTurningAround ? Math.min(SLIDE_TIME, now - slide!.startTime) : SLIDE_TIME;
+    viewPosition(next === latest ? null : next, UIContext);
+    slide = {position, isUndo: direction === -1, startTime: now - (SLIDE_TIME - elapsed)};
+}
+
 function applyDefaults(UIContext: UIContext){
     game = newGame();
     moveNumber = 0;
-    moveHighlights = [];
+    lastMove = null;
     moveIndicators = [];
+    annotations = [];
+    drawing = null;
     premove = null;
     promotionSelection = null;
+    viewPosition(null, UIContext);
     turnToMove = Color.WHITE;
     setCastlingRights(0b1111);
     setEnPassant(0b0000_0000_0000_0000);
     UIContext.setGameOverText(`...`);
     UIContext.setMoveHistory([]);
     resetBoard(UIContext);
+    recordPosition(null);
     countPosition();
 }
 
 export default function Chess(){
-    // invite links (/chess/ABCD) skip straight to joining the room
+    // invite links (/chess/ABCD) skip straight to joining the room, and /chess/local to a local game
     const {roomCode} = useParams();
-    const [selected, setSelected] = useState<PageKey>(roomCode ? "MultiplayerConfiguration" : "SelectGamemode");
+    const navigate = useNavigate();
+    const [selected, setSelected] = useState<PageKey>(() => {
+        if (roomCode?.toLowerCase() === LOCAL_PATH){
+            setupLocalGame();
+            return "Board";
+        }
+        if (restoreOnlineGame(roomCode)) return "Board";
+        return roomCode ? "MultiplayerConfiguration" : "SelectGamemode";
+    });
+    // Show the kind of game in the URL. The online menu has its own, since it's where rooms are made and joined
+    useEffect(() => {
+        if (selected === "SelectGamemode") navigate("/chess", {replace: true});
+        else if (selected === "Board") navigate(`/chess/${chessContext.isMultiplayer ? chessContext.roomCode : LOCAL_PATH}`, {replace: true});
+    }, [selected, navigate]);
     const [version, setVersion] = useState<number>(0);
     const pages = {
         SelectGamemode: 
@@ -113,30 +193,44 @@ export default function Chess(){
     // Fixed to the visible part of the screen (dvh excludes the mobile address bar) so the page never scrolls.
     // The menus may still scroll internally if they don't fit, but the board never does
     return <>
-    <div className={`no-page-scroll fixed inset-0 h-dvh flex justify-center items-center-safe overscroll-none bg-slate-800 m-0 p-0
+    <div className={`no-page-scroll fixed inset-0 h-dvh flex justify-center items-center-safe overscroll-none bg-radial from-slate-800 to-slate-950 m-0 p-0
         ${selected === "Board" ? "overflow-hidden touch-none select-none" : "overflow-y-auto"}`} id="body">
         {pages[selected]}
     </div>
     </>;
 };
 
-/* Two side by side buttons, picked with the arrow keys or A/D, then Enter. Starts on the left one.
-   buttonsRef goes on the element directly around them */
-function useButtonPair(){
+/* Buttons (or inputs) in rows of two, picked with the arrow keys or WASD, then Enter. Starts on the first.
+   buttonsRef goes on any element around them */
+function useButtonGrid(){
     const buttonsRef = useRef<HTMLDivElement | null>(null);
     const [highlighted, setHighlighted] = useState<number>(0);
     useEffect(() => {
-        const getButton = (index: number) => buttonsRef.current?.children[index] as HTMLButtonElement;
         const handleKeyDown = (event: KeyboardEvent) => {
             // leave browser shortcuts alone, like Alt+Left to go back
             if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
-            // and typing
-            if (event.target instanceof HTMLInputElement) return;
+            const buttons = buttonsRef.current?.querySelectorAll<HTMLElement>("button, input");
+            if (!buttons) return;
             const key = event.key.toLowerCase();
-            if (key === "arrowleft" || key === "a") getButton(0).focus();
-            else if (key === "arrowright" || key === "d") getButton(1).focus();
+            // while typing, only move with arrow keys that the text cursor has no use for
+            const input = event.target instanceof HTMLInputElement ? event.target : null;
+            if (input && !["arrowup", "arrowdown", "arrowright"].includes(key)) return;
+            if (input && key === "arrowright" && input.selectionStart !== input.value.length) return;
+
+            const isLeftColumn = highlighted % 2 === 0;
+            // a single pair may be stacked on narrow screens, so up and down move between them too
+            const rowLength = buttons.length === 2 ? 1 : 2;
+            let next = -1;
+            if (key === "arrowleft" || key === "a") next = isLeftColumn ? -1 : highlighted - 1;
+            else if (key === "arrowright" || key === "d") next = isLeftColumn ? highlighted + 1 : -1;
+            else if (key === "arrowup" || key === "w") next = highlighted - rowLength;
+            else if (key === "arrowdown" || key === "s") next = highlighted + rowLength;
             // a focused button already handles Enter by itself
-            else if (key === "enter" && !(document.activeElement instanceof HTMLButtonElement)) getButton(highlighted)?.click();
+            else if (key === "enter" && !(document.activeElement instanceof HTMLButtonElement)) buttons[highlighted]?.click();
+            if (!buttons[next]) return;
+            // otherwise the key would also be typed into a newly focused input
+            event.preventDefault();
+            buttons[next].focus();
         }
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
@@ -149,24 +243,18 @@ const getGlow = (isHighlighted: boolean) => isHighlighted
 
 function SelectGamemode({setSelected}: {setSelected: Setter<PageKey>}){
     const startLocalGame = (): void => {
-        resetSeries();
+        setupLocalGame();
         setSelected("Board");
-        chessContext = {
-            isMultiplayer: false,
-            isHosting: false,
-            roomCode: undefined,
-            color: Color.WHITE
-        }
     }
     const gotoMultiplayerConfiguration = (): void => {
         setSelected("MultiplayerConfiguration");
     }
 
-    const {buttonsRef, highlighted, setHighlighted} = useButtonPair();
+    const {buttonsRef, highlighted, setHighlighted} = useButtonGrid();
 
     return <>
-    <BackButton/>
-    <div ref={buttonsRef} className="flex gap-3 sm:gap-4 lg:gap-6">
+    <BackButton hasEscapeKey/>
+    <div ref={buttonsRef} className="flex gap-3 max-sm:portrait:flex-col max-sm:portrait:gap-5 sm:gap-4 lg:gap-6">
         <GamemodeButton label="Local" onClick={startLocalGame} isHighlighted={highlighted === 0} onHighlight={() => setHighlighted(0)}><Users className="size-full" strokeWidth={1.5}/></GamemodeButton>
         <GamemodeButton label="Online" onClick={gotoMultiplayerConfiguration} isHighlighted={highlighted === 1} onHighlight={() => setHighlighted(1)}><Globe className="size-full" strokeWidth={1.5}/></GamemodeButton>
     </div>
@@ -184,9 +272,9 @@ function GamemodeButton({label, onClick, isHighlighted, onHighlight, children}: 
     return <motion.button whileTap={{ scale: 0.97 }} onClick={onClick} onFocus={onHighlight}
         // focus follows the mouse, so there's only ever one glowing button
         onMouseEnter={(event) => event.currentTarget.focus()}
-        className={`flex aspect-square w-36 sm:w-48 lg:w-64 2xl:w-80 flex-col items-center justify-center gap-4 2xl:gap-6 rounded-xl border bg-slate-900 outline-none transition duration-200 hover:cursor-pointer ${getGlow(isHighlighted)}`}>
-        <span className={`size-8 lg:size-12 2xl:size-16 transition-colors ${isHighlighted ? "text-cyan-300" : "text-slate-400"}`}>{children}</span>
-        <span className="text-lg lg:text-2xl 2xl:text-3xl font-bold text-white">{label}</span>
+        className={`flex aspect-square w-36 max-sm:portrait:w-[min(16rem,38dvh)] sm:w-48 lg:w-64 2xl:w-80 flex-col items-center justify-center gap-4 2xl:gap-6 rounded-xl border bg-slate-900 outline-none transition duration-200 hover:cursor-pointer ${getGlow(isHighlighted)}`}>
+        <span className={`size-8 max-sm:portrait:size-16 lg:size-12 2xl:size-16 transition-colors ${isHighlighted ? "text-cyan-300" : "text-slate-400"}`}>{children}</span>
+        <span className="text-lg max-sm:portrait:text-2xl lg:text-2xl 2xl:text-3xl font-bold text-white">{label}</span>
     </motion.button>
 }
 
@@ -209,16 +297,10 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
     const [isJoining, setIsJoining] = useState<boolean>(false);
     const [joinError, setJoinError] = useState<string>("");
 
-    const {buttonsRef, highlighted, setHighlighted} = useButtonPair();
+    const {buttonsRef, highlighted, setHighlighted} = useButtonGrid();
     const codeInputRef = useRef<HTMLInputElement | null>(null);
     const hasLeft = useRef<boolean>(false);
     const hasOpenedLink = useRef<boolean>(false);
-
-    // Drop the room code from the URL once it's been used, so reloading doesn't rejoin the room
-    const clearLink = () => {
-        sessionStorage.removeItem(HOSTED_ROOM_KEY);
-        navigate("/chess", {replace: true});
-    }
 
     // Delete the room so its link can't lead to an empty game
     const closeRoom = (code: string) => {
@@ -229,21 +311,9 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
     const goBack = () => {
         hasLeft.current = true;
         if (isHosting) closeRoom(hostRoomCode);
-        clearLink();
+        sessionStorage.removeItem(HOSTED_ROOM_KEY);
         setSelected("SelectGamemode");
     }
-    // Escape goes back too, and up/down move between creating and joining.
-    // Runs every render so that goBack knows about the room being hosted
-    useEffect(() => {
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") goBack();
-            else if (event.key === "ArrowDown") codeInputRef.current?.focus();
-            else if (event.key === "ArrowUp") (buttonsRef.current?.firstElementChild as HTMLElement | null)?.focus();
-        }
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    });
-
     const hostRoom = async function(hostColor: Color){
         if (isHosting) return;
         // Generate a random 4-letter room code
@@ -294,7 +364,7 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
         if (hasLeft.current) return;
         // Player has joined, start the game
         resetSeries();
-        clearLink();
+        sessionStorage.removeItem(HOSTED_ROOM_KEY);
         setSelected("Board");
         chessContext = {
             isMultiplayer: true,
@@ -332,7 +402,7 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
         await onDisconnect(clientRef).set(false);
         // Start the game
         resetSeries();
-        clearLink();
+        sessionStorage.removeItem(HOSTED_ROOM_KEY);
         setSelected("Board");
         chessContext = {
             isMultiplayer: true,
@@ -353,53 +423,54 @@ function MultiplayerConfiguration({setSelected}: {setSelected: Setter<PageKey>})
     }, []);
 
     return <>
-    <BackButton onClick={goBack}/>
+    <BackButton onClick={goBack} hasEscapeKey/>
     <div className="rounded-xl border border-slate-700 bg-slate-900 p-6 2xl:p-10 text-center shadow-2xl">
-        {isHosting ? <div className="flex w-60 2xl:w-96 flex-col items-center gap-5 2xl:gap-8">
-            <p className="text-sm 2xl:text-lg text-slate-400">Room code</p>
-            <p className="pl-[0.2em] text-5xl 2xl:text-7xl font-bold tracking-[0.2em]">{hostRoomCode}</p>
+        {isHosting ? <div className="flex w-[min(18rem,calc(100vw-5rem))] 2xl:w-96 flex-col items-center gap-5 2xl:gap-8">
+            <p className="text-base 2xl:text-lg text-slate-300">Room code</p>
+            <p className="pl-[0.2em] text-6xl 2xl:text-7xl font-bold tracking-[0.2em]">{hostRoomCode}</p>
             <button onClick={() => copyLink(hostRoomCode)}
-                className="w-full rounded-xl bg-white py-3 2xl:py-4 2xl:text-xl font-bold text-slate-900 transition-colors hover:cursor-pointer hover:bg-slate-200">
+                className="w-full rounded-xl bg-white py-4 text-lg 2xl:text-xl font-bold text-slate-900 transition-colors hover:cursor-pointer hover:bg-slate-200">
                 {linkCopied ? "Link copied" : "Copy invite link"}
             </button>
-            <p role="status" className="animate-pulse text-sm 2xl:text-lg text-slate-400">
+            <p role="status" className="animate-pulse text-base 2xl:text-lg text-slate-300">
                 You're {hostColor === Color.WHITE ? "White" : "Black"}<br/>Waiting for opponent...
             </p>
         </div>
-        : <div className="flex flex-col items-center gap-5 2xl:gap-8 [@media(max-height:30rem)]:flex-row">
+        : <div ref={buttonsRef} className="flex flex-col items-center gap-5 2xl:gap-8 [--card:min(9rem,calc((100vw-5.5rem)/2))] 2xl:[--card:11rem] [@media(max-height:30rem)]:[--card:7rem] [@media(max-height:30rem)]:flex-row">
             {/* Picking a color creates the room */}
             <div className="flex flex-col gap-3 2xl:gap-5">
-                <h1 className="text-sm 2xl:text-lg text-slate-400">Create a room as</h1>
-                <div ref={buttonsRef} className="flex gap-3 2xl:gap-5">
+                <h1 className="text-base 2xl:text-lg text-slate-300">Create a room as</h1>
+                <div className="flex gap-3 2xl:gap-5">
                     {[{color: Color.WHITE, name: "White"}, {color: Color.BLACK, name: "Black"}].map(({color, name}, index) => (
                         <button key={name} onClick={() => hostRoom(color)} onFocus={() => setHighlighted(index)}
                             onMouseEnter={(event) => event.currentTarget.focus()}
-                            className={`flex w-28 2xl:w-44 flex-col items-center gap-2 2xl:gap-4 rounded-xl border bg-slate-900 p-3 2xl:p-5 2xl:text-xl font-bold outline-none transition duration-200 hover:cursor-pointer ${getGlow(highlighted === index)}`}>
-                            <ChessKing strokeWidth={1.5} className={`my-2 size-12 2xl:size-20 ${color === Color.WHITE ? "fill-white text-slate-400" : "fill-black text-slate-300"}`}/>
+                            className={`flex w-(--card) flex-col items-center gap-2 2xl:gap-4 rounded-xl border bg-slate-900 p-3 2xl:p-5 text-xl font-bold outline-none transition duration-200 hover:cursor-pointer ${getGlow(highlighted === index)}`}>
+                            <ChessKing strokeWidth={1.5} className={`my-2 size-18 2xl:size-20 [@media(max-height:30rem)]:size-12 ${color === Color.WHITE ? "fill-white text-slate-400" : "fill-black text-slate-300"}`}/>
                             {name}
                         </button>
                     ))}
                 </div>
             </div>
-            <p className="text-sm 2xl:text-lg text-slate-500">or</p>
+            <p className="text-base 2xl:text-lg text-slate-400">or</p>
             <form onSubmit={(event) => {
                 event.preventDefault();  // don't reload the page
                 joinRoom(codeInputRef.current?.value ?? "");
-            }} className="flex w-59 2xl:w-93 flex-col gap-3 2xl:gap-5">
-                <label htmlFor="roomCode" className="text-sm 2xl:text-lg text-slate-400">Join with a code</label>
+            }} className="flex w-[calc(2*var(--card)+0.75rem)] 2xl:w-[calc(2*var(--card)+1.25rem)] flex-col gap-3 2xl:gap-5">
+                <label htmlFor="roomCode" className="text-base 2xl:text-lg text-slate-300">Join with a code</label>
                 <div className="flex gap-3 2xl:gap-5">
                     <input id="roomCode" type="text" ref={codeInputRef}
                         defaultValue={linkRoomCode} maxLength={4} placeholder="ABCD"
                         autoComplete="off" autoCapitalize="characters" spellCheck={false}
-                        onFocus={() => setHighlighted(-1)} onChange={() => setJoinError("")}
-                        className="w-28 2xl:w-44 rounded-xl border border-slate-700 bg-slate-800 py-3 2xl:py-4 text-center text-base 2xl:text-xl font-bold uppercase tracking-widest outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-400 focus:shadow-[0_0_40px_-4px] focus:shadow-cyan-400/60"/>
-                    <button type="submit" disabled={isJoining}
-                        className="flex-1 rounded-xl bg-white text-base 2xl:text-xl font-bold text-slate-900 transition-colors enabled:hover:cursor-pointer enabled:hover:bg-slate-200 disabled:opacity-50">
+                        onFocus={() => setHighlighted(2)} onChange={() => setJoinError("")}
+                        className="w-(--card) rounded-xl border border-slate-700 bg-slate-800 py-4 text-center text-xl font-bold uppercase tracking-widest outline-none transition duration-200 placeholder:text-slate-600 focus:border-cyan-400 focus:shadow-[0_0_40px_-4px] focus:shadow-cyan-400/60"/>
+                    <button type="submit" disabled={isJoining} onFocus={() => setHighlighted(3)}
+                        onMouseEnter={(event) => event.currentTarget.focus()}
+                        className={`flex-1 rounded-xl border bg-white text-xl font-bold text-slate-900 outline-none transition duration-200 ${highlighted === 3 ? getGlow(true) : "border-white"} enabled:hover:cursor-pointer enabled:hover:bg-slate-200 disabled:opacity-50`}>
                         {isJoining ? "Joining" : "Join"}
                     </button>
                 </div>
                 {/* always takes up a line, so an error doesn't move everything */}
-                <p role="alert" className="min-h-4 2xl:min-h-6 text-xs 2xl:text-base text-red-400">{joinError}</p>
+                <p role="alert" className="min-h-5 2xl:min-h-6 text-sm 2xl:text-base text-red-400">{joinError}</p>
             </form>
         </div>}
     </div>
@@ -420,11 +491,13 @@ type UIContext = {
     showRestart: boolean,
     gameOverText: string,
     moveHistory: Move[],
+    viewed: number | null,
 
     setShowPromotion: Setter<boolean>,
     setShowRestart: Setter<boolean>,
     setGameOverText: Setter<string>,
     setMoveHistory: Setter<Move[]>,
+    setViewed: Setter<number | null>,
 }
 function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelected: Setter<PageKey>}){
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -432,16 +505,19 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     const [showRestart, setShowRestart] = useState<boolean>(false);
     const [gameOverText, setGameOverText] = useState<string>("...");
     const [moveHistory, setMoveHistory] = useState<Move[]>([]);
+    const [viewed, setViewed] = useState<number | null>(null);
     const UIContext: UIContext = {
         showPromotion,
         showRestart,
         gameOverText,
         moveHistory,
+        viewed,
 
         setShowPromotion,
         setShowRestart,
         setGameOverText,
-        setMoveHistory
+        setMoveHistory,
+        setViewed
     }
     // testing move history navigation
     /*
@@ -468,7 +544,7 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     */
     // initialization
     useEffect(() => {
-        let renderInterval: NodeJS.Timeout, timestampInterval: NodeJS.Timeout;
+        let animationFrame: number, timestampInterval: NodeJS.Timeout;
         const resizeCanvas = async () => {
             const canvas = canvasRef.current;
             if (!canvas) throw new Error("chess canvas not found");
@@ -479,19 +555,37 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             // Fill the screen, leaving room for the move panel: below the board in portrait, beside it in landscape
             const body = document.getElementById("body")!;
             const isPortrait = window.matchMedia("(orientation: portrait)").matches;
-            boardLength = isPortrait
-                ? Math.min(body.offsetWidth - 32, body.offsetHeight - 236)
+            const availableLength = isPortrait
+                ? Math.min(body.offsetWidth - 32, body.offsetHeight - (chessContext.isMultiplayer ? 300 : 236))
                 : Math.min(body.offsetWidth - 304, body.offsetHeight - 32);
+            // whole pixels per square, so that their edges are sharp
+            boardLength = 8 * Math.floor(availableLength / 8);
             // Fit the canvas and the chess squares to match the new window dimensions
             TILE_SIZE = boardLength / 8;
-            canvas.width = boardLength;
-            canvas.height = boardLength;
+            // Draw at the screen's full resolution, which phones have several pixels of per CSS pixel
+            const pixelRatio = window.devicePixelRatio;
+            canvas.width = Math.round(boardLength * pixelRatio);
+            canvas.height = canvas.width;
+            canvas.style.width = canvas.style.height = `${boardLength}px`;
+            ctx.setTransform(canvas.width / boardLength, 0, 0, canvas.width / boardLength, 0, 0);
         }
-        window.addEventListener("resize", resizeCanvas);
         resizeCanvas();
+        // refit whenever the space itself changes, however that happened, rather than relying on window resize events
+        const resizeObserver = new ResizeObserver(resizeCanvas);
+        resizeObserver.observe(document.getElementById("body")!);
         const init = async () => {
             applyDefaults(UIContext);
-            renderInterval = setInterval(render, TIME_BETWEEN_FRAMES);
+            const thisGame = game;
+            if (chessContext.isMultiplayer){
+                saveOnlineGame();
+                movesLoaded = replayMoves(UIContext);
+            } else sessionStorage.removeItem(ONLINE_GAME_KEY);
+            // redraw in step with the screen, whatever its refresh rate
+            const renderFrame = () => {
+                animationFrame = requestAnimationFrame(renderFrame);
+                render();
+            }
+            renderFrame();
             // set an interval in multiplayer games to update the latest timestamp connected to the db
             if (chessContext.isMultiplayer){
                 timestampInterval = setInterval(async () => {
@@ -506,8 +600,9 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             // timestampInterval = setInterval(() => {
             //     setMoveHistory(h => [...h, algebraicNotationToMove("e2e4")]);
             // }, 250);
-            if (chessContext.isMultiplayer && chessContext.color === Color.BLACK){
-                await receiveMove(UIContext);
+            if (chessContext.isMultiplayer){
+                await movesLoaded;
+                if (!thisGame.isOver && turnToMove !== chessContext.color) await receiveMove(UIContext);
             }
         }
         init();
@@ -527,8 +622,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         // clean up on chess board unmount
         return () => {
             game.isOver = true;
-            window.removeEventListener("resize", resizeCanvas);
-            clearInterval(renderInterval);
+            resizeObserver.disconnect();
+            cancelAnimationFrame(animationFrame);
             clearInterval(timestampInterval);
         };
     // Set up once per game. UIContext is a new object on every render, so depending on it loops forever
@@ -540,24 +635,48 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
 
     const clearVisuals = () => {
         heldPiece.isHolding = false;
-        moveHighlights = [];
         moveIndicators = [];
     }
-    // Escape asks before leaving a local game
+    // Escape asks before leaving the game
     const [isLeaving, setIsLeaving] = useState<boolean>(false);
+    const [pressedEscape, setPressedEscape] = useState<boolean>(false);
     useEffect(() => {
-        if (chessContext.isMultiplayer) return;
         const handleKeyDown = (event: KeyboardEvent) => {
             // the dialog already used this press to close itself
             if (event.key !== "Escape" || event.defaultPrevented) return;
             // put down any piece being dragged
             heldPiece.isHolding = false;
             moveIndicators = [];
+            setPressedEscape(true);
             setIsLeaving(true);
         }
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
+    // Look back through an online game's moves
+    const step = (direction: -1 | 1) => {
+        // a move waiting on its promotion piece isn't a position yet
+        if (showPromotion) return;
+        heldPiece.isHolding = false;
+        moveIndicators = [];
+        stepPosition(direction, UIContext);
+    }
+    useEffect(() => {
+        // the leave dialog uses the arrow keys too
+        if (!chessContext.isMultiplayer || isLeaving) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            if (event.key === "ArrowLeft") step(-1);
+            else if (event.key === "ArrowRight") step(1);
+        }
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    });
+    const review: Review | null = chessContext.isMultiplayer ? {
+        canGoBack: moveHistory.length > 0 && viewed !== 0 && !showPromotion,
+        canGoForward: viewed !== null && !showPromotion,
+        step
+    } : null;
     // Event listeners for desktop and mobile clicking/dragging
     const getMousePos = (event: React.MouseEvent): {mouseX: number, mouseY: number} => {
         const canvas = canvasRef.current;
@@ -578,37 +697,83 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             touchY: touch.clientY - rect.top
         }
     }
+    /* Right button: highlight a square, or drag to draw an arrow */
+    const getSquare = (event: React.MouseEvent): Square | null => {
+        const { mouseX, mouseY } = getMousePos(event);
+        // the mouse position includes the canvas border
+        const border = canvasRef.current!.clientLeft;
+        const file = Math.floor((mouseX - border) / TILE_SIZE);
+        const rank = Math.floor((mouseY - border) / TILE_SIZE);
+        return isInBounds(rank, file) ? {rank: getFlippedRank(rank), file: getFlippedFile(file)} : null;
+    }
+    const startDrawing = (event: React.MouseEvent) => {
+        // right clicking while dragging a piece puts it back instead
+        if (heldPiece.isHolding){
+            heldPiece.isHolding = false;
+            moveIndicators = [];
+            return;
+        }
+        const square = getSquare(event);
+        if (square) drawing = {from: square, to: square};
+    }
+    const finishDrawing = (event: React.MouseEvent) => {
+        const from = drawing?.from, to = getSquare(event);
+        drawing = null;
+        if (from && to) toggleAnnotation({from, to: snapToLine(from, to)});
+    }
+    const handleContextMenu = (event: React.MouseEvent) => {
+        // no browser menu on the board, or anywhere else if that's where an arrow was let go
+        if (event.target === canvasRef.current || drawing) event.preventDefault();
+        if (event.target !== canvasRef.current) drawing = null;
+    }
     /* Desktop/Mouse */
     const handleMouseDown = (event: React.MouseEvent) => {
+        if (event.button === 2) return startDrawing(event);
+        if (event.button !== 0) return;
+        annotations = [];
+        drawing = null;
+        // past positions can't be played on, so go back to the game
+        if (viewedPosition !== null) return viewPosition(null, UIContext);
         const { mouseX, mouseY } = getMousePos(event);
         const file = Math.floor(mouseX / TILE_SIZE);
         const rank = Math.floor(mouseY / TILE_SIZE);
-        pickupPiece(getFlippedRank(rank), file, showPromotion, showRestart);
+        pickupPiece(getFlippedRank(rank), getFlippedFile(file), showPromotion, showRestart);
         // Update piece held
         heldPiece.x = mouseX - 0.5 * TILE_SIZE;
         heldPiece.y = mouseY - 0.5 * TILE_SIZE;
     }
     const handleMouseMove = (event: React.MouseEvent) => {
+        if (drawing){
+            // the button may have been let go outside of the window
+            if (event.buttons & 2) drawing.to = snapToLine(drawing.from, getSquare(event) ?? drawing.from);
+            else drawing = null;
+        }
         if (!heldPiece.isHolding) return;
         const { mouseX, mouseY } = getMousePos(event);
         heldPiece.x = mouseX - 0.5 * TILE_SIZE;
         heldPiece.y = mouseY - 0.5 * TILE_SIZE;
     }
     const handleMouseUp = (event: React.MouseEvent) => {
+        if (event.button === 2) return finishDrawing(event);
+        if (event.button !== 0) return;
         if (!heldPiece.isHolding) return;
         const { mouseX, mouseY } = getMousePos(event);
         const file = Math.floor(mouseX / TILE_SIZE);
         const rank = Math.floor(mouseY / TILE_SIZE);
         if (!isInBounds(rank, file)) return;
         clearVisuals();
-        releasePiece(getFlippedRank(rank), file, UIContext);
+        releasePiece(getFlippedRank(rank), getFlippedFile(file), UIContext);
     }
     /* Mobile/Touch */
     const handleTouchStart = (event: React.TouchEvent) => {
+        annotations = [];
+        if (viewedPosition !== null){
+            return viewPosition(null, UIContext);
+        }
         const { touchX, touchY } = getTouchPos(event)
         const file = Math.floor(touchX / TILE_SIZE);
         const rank = Math.floor(touchY / TILE_SIZE);
-        pickupPiece(getFlippedRank(rank), file, showPromotion, showRestart);
+        pickupPiece(getFlippedRank(rank), getFlippedFile(file), showPromotion, showRestart);
         heldPiece.x = touchX - 0.5 * TILE_SIZE;
         heldPiece.y = touchY - 0.5 * TILE_SIZE;
     }
@@ -625,19 +790,27 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         const rank = Math.floor(touchY / TILE_SIZE);
         if (!isInBounds(rank, file)) return;
         clearVisuals();
-        releasePiece(getFlippedRank(rank), file, UIContext);
+        releasePiece(getFlippedRank(rank), getFlippedFile(file), UIContext);
     }
 
+    // what leaving would cost, if anything
+    let leaveWarning: string | null = null;
+    if (!gameOver && chessContext.isMultiplayer) leaveWarning = "You'll resign the game";
+    else if (!gameOver && moveHistory.length > 0) leaveWarning = "This game won't be saved";
+
     return <>
-    {/* Hidden while promoting, since that move is still waiting on a selection */}
-    {!chessContext.isMultiplayer && !showPromotion && <BackButton onClick={() => setSelected("SelectGamemode")}/>}
-    <div className="flex w-full h-full justify-center items-center">
+    {/* Hidden while promoting in a local game, since that move is still waiting on a selection */}
+    {(chessContext.isMultiplayer || !showPromotion) && <BackButton onClick={() => {
+        setPressedEscape(false);
+        setIsLeaving(true);
+    }}/>}
+    <div onContextMenu={handleContextMenu} className="flex w-full h-full justify-center items-center">
         {/* Board and move list */}
         <div className="relative flex md:landscape:space-x-8 max-w-screen max-h-full items-center">
             <canvas ref={canvasRef} 
                 width="42" 
                 height="42"
-                className="border-6 sm:border-8 border-amber-950 rounded-xl shadow-2xl"
+                className="box-content border-6 sm:border-8 border-slate-900 rounded-xl shadow-2xl ring-1 ring-slate-700"
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}
                 onMouseUp={handleMouseUp}
@@ -645,29 +818,33 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
                 />
-            <MobileMoveList moveHistory={moveHistory} gameOver={gameOver} actions={actions}/>
-            <MoveList moveHistory={moveHistory} gameOver={gameOver} actions={actions}/>
+            <MobileMoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
+            <MoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
         </div>
         {/* <!-- Pawn Promotion Selection --> */}
         {showPromotion && <PromotionWindow UIContext={UIContext}/>}
     </div>
     <Dialog open={isLeaving} onOpenChange={setIsLeaving}>
-        <DialogContent showCloseButton={false}
+        <DialogContent showCloseButton={false} {...(!pressedEscape && {"aria-describedby": undefined})}
             className="w-fit justify-items-center gap-6 2xl:gap-8 rounded-xl border-slate-700 bg-slate-900 p-6 2xl:p-10 text-center font-roboto text-white shadow-2xl sm:max-w-none">
-            <LeavePrompt onStay={() => setIsLeaving(false)} onLeave={() => setSelected("SelectGamemode")}/>
+            <LeavePrompt pressedEscape={pressedEscape} warning={leaveWarning} onStay={() => setIsLeaving(false)} onLeave={() => {
+                if (chessContext.isMultiplayer) leaveRoom();
+                setSelected("SelectGamemode");
+            }}/>
         </DialogContent>
     </Dialog>
     </>
 }
 
-function LeavePrompt({onStay, onLeave}: {onStay: () => void, onLeave: () => void}){
-    const {buttonsRef, highlighted, setHighlighted} = useButtonPair();
+function LeavePrompt({pressedEscape, warning, onStay, onLeave}: {pressedEscape: boolean, warning: string | null, onStay: () => void, onLeave: () => void}){
+    const {buttonsRef, highlighted, setHighlighted} = useButtonGrid();
     return <>
         <div className="flex flex-col items-center gap-3">
             <DialogTitle className="text-lg leading-snug 2xl:text-2xl font-bold">Are you sure you want to leave?</DialogTitle>
-            <DialogDescription className="rounded-lg bg-slate-800 px-2 py-1 text-xs 2xl:text-sm text-slate-400">
+            {warning && <p className="text-sm 2xl:text-lg text-slate-300">{warning}</p>}
+            {pressedEscape && <DialogDescription className="rounded-lg bg-slate-800 px-2 py-1 text-xs 2xl:text-sm text-slate-400">
                 You pressed <kbd className="rounded border border-slate-600 px-1 font-roboto text-slate-200">Esc</kbd>
-            </DialogDescription>
+            </DialogDescription>}
         </div>
         <div ref={buttonsRef} className="flex gap-3 2xl:gap-4">
             {[{label: "Stay", onClick: onStay}, {label: "Leave", onClick: onLeave}].map(({label, onClick}, index) => (
@@ -681,29 +858,53 @@ function LeavePrompt({onStay, onLeave}: {onStay: () => void, onLeave: () => void
     </>
 }
 
-type MovePanelProps = {moveHistory: Move[], gameOver: GameOver | null, actions: GameActions | null};
-function MoveList({moveHistory, gameOver, actions}: MovePanelProps){
-    const latestMoveRef = useRef<HTMLParagraphElement | null>(null);
+/* Looking back through the moves, or null when that's not available */
+type Review = {canGoBack: boolean, canGoForward: boolean, step: (direction: -1 | 1) => void};
+function StepButtons({canGoBack, canGoForward, step}: Review){
+    const className = "flex h-8 w-11 items-center justify-center rounded-lg border border-slate-700 text-white transition-colors touch-manipulation enabled:hover:cursor-pointer enabled:hover:bg-slate-800 disabled:opacity-30";
+    return <div className="flex shrink-0 justify-center gap-2">
+        <button aria-label="Previous move" disabled={!canGoBack} onClick={() => step(-1)} className={className}><ChevronLeft size={18}/></button>
+        <button aria-label="Next move" disabled={!canGoForward} onClick={() => step(1)} className={className}><ChevronRight size={18}/></button>
+    </div>
+}
+
+/* The turns to list, by index: the latest ones, or further back if that's where the viewed move is */
+function getShownTurns(moveCount: number, viewedMove: number, maxTurns: number): {first: number, end: number, total: number} {
+    const total = Math.ceil(moveCount / 2);
+    const first = Math.max(0, Math.min(total - maxTurns, Math.floor(viewedMove / 2)));
+    return {first, end: Math.min(total, first + maxTurns), total};
+}
+
+type MovePanelProps = {moveHistory: Move[], viewed: number | null, review: Review | null, gameOver: GameOver | null, actions: GameActions | null};
+function MoveList({moveHistory, viewed, review, gameOver, actions}: MovePanelProps){
+    const viewedMoveRef = useRef<HTMLParagraphElement | null>(null);
     const isGameOver = gameOver !== null;
-    // keep the latest move in view, including when the result takes some of the list's space
+    // the move that led to the position on the board, which is -1 at the start of the game
+    const viewedMove = (viewed ?? moveHistory.length) - 1;
+    const {first, end, total} = getShownTurns(moveHistory.length, Math.max(0, viewedMove), 10);
+    // keep the viewed move in view, including when the result takes some of the list's space
     useEffect(() => {
-        latestMoveRef.current?.scrollIntoView({block: "nearest"});
-    }, [moveHistory, isGameOver]);
+        viewedMoveRef.current?.scrollIntoView({block: "nearest"});
+    }, [moveHistory, viewedMove, isGameOver]);
 
     return <div className="bg-slate-900 w-60 h-full rounded-xl p-4 hidden md:landscape:flex flex-col max-h-[90dvh] space-y-3 border border-slate-700 shadow-2xl">
         <h1 className="font-bold text-lg">Move History</h1>
         {/* One row per turn: number, White's move, Black's move */}
         <div className="grid grid-cols-[2rem_1fr_1fr] items-center gap-y-1 text-sm overflow-y-auto scroll-smooth empty:hidden [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]">
-            {moveHistory.map((move, index) => {
-                const isLatest = index === moveHistory.length - 1;
+            {first > 0 && <p className="col-span-3 text-slate-500">...</p>}
+            {moveHistory.slice(2 * first, 2 * end).map((move, i) => {
+                const index = 2 * first + i;
+                const isViewed = index === viewedMove;
                 return <Fragment key={index}>
                     {index % 2 === 0 && <p className="text-slate-500">{index / 2 + 1}.</p>}
-                    <p ref={isLatest ? latestMoveRef : null} className={`rounded-md px-2 py-1 ${isLatest ? "bg-slate-700 font-bold text-white" : "text-slate-300"}`}>
+                    <p ref={isViewed ? viewedMoveRef : null} className={`rounded-md px-2 py-1 ${isViewed ? "bg-slate-700 font-bold text-white" : "text-slate-300"}`}>
                         {move.notation}
                     </p>
                 </Fragment>
             })}
+            {end < total && <p className="col-span-3 text-slate-500">...</p>}
         </div>
+        {review && <StepButtons {...review}/>}
         <div className="w-full flex flex-col gap-3 border-t border-slate-700 pt-3">
             {gameOver ? <GameOverPanel {...gameOver}/> : <>
                 <div className="flex items-center justify-between">
@@ -721,27 +922,30 @@ function MoveList({moveHistory, gameOver, actions}: MovePanelProps){
 
 /* The last two turns and whose move it is (or the result), for screens too small for MoveList.
    Positioned absolutely so it never moves the board: below it in portrait, beside it in landscape */
-function MobileMoveList({moveHistory, gameOver, actions}: MovePanelProps){
+function MobileMoveList({moveHistory, viewed, review, gameOver, actions}: MovePanelProps){
     const turns = Array.from({length: Math.ceil(moveHistory.length / 2)}, (_, turn) => moveHistory.slice(2 * turn, 2 * turn + 2));
-    const firstShown = Math.max(0, turns.length - 2);
+    const viewedMove = (viewed ?? moveHistory.length) - 1;
+    const {first, end, total} = getShownTurns(moveHistory.length, Math.max(0, viewedMove), 2);
     const isWhiteTurn = moveHistory.length % 2 === 0;
 
     return <div className="md:landscape:hidden absolute top-full left-0 mt-3 w-full flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm
         landscape:top-0 landscape:left-full landscape:mt-0 landscape:ml-3 landscape:w-max landscape:min-w-28 landscape:max-w-[calc((100vw-100vh)/2-0.5rem)] landscape:px-2 landscape:text-xs landscape:flex-col-reverse landscape:items-start">
-        {gameOver ? <GameOverPanel {...gameOver}/> : <>
+        {gameOver ? <GameOverPanel {...gameOver} review={review}/> : <>
         <div className="text-slate-300">
             <SeriesScore isShort/>
-            {firstShown > 0 && <p className="text-slate-500">...</p>}
-            {turns.slice(firstShown).map((turn, i) => (
-                <p key={firstShown + i}>
-                    <span className="text-slate-500">{firstShown + i + 1}.</span>
+            {first > 0 && <p className="text-slate-500">...</p>}
+            {turns.slice(first, end).map((turn, i) => (
+                <p key={first + i}>
+                    <span className="text-slate-500">{first + i + 1}.</span>
                     {turn.map((move, j) => (
-                        <Fragment key={j}> <span className={(move === moveHistory.at(-1)) ? "font-bold text-white" : ""}>{move.notation}</span></Fragment>
+                        <Fragment key={j}> <span className={(2 * (first + i) + j === viewedMove) ? "font-bold text-white" : ""}>{move.notation}</span></Fragment>
                     ))}
                 </p>
             ))}
+            {end < total && <p className="text-slate-500">...</p>}
         </div>
         <div className="flex flex-col items-end gap-2 landscape:items-start">
+            {review && <StepButtons {...review}/>}
             <div className="flex shrink-0 items-center gap-2 font-bold">
                 <div className={`w-4 h-4 shrink-0 rounded-full border-2 border-slate-500 ${isWhiteTurn ? "bg-white" : "bg-black"}`}/>
                 {isWhiteTurn ? "White" : "Black"} to move
@@ -754,11 +958,10 @@ function MobileMoveList({moveHistory, gameOver, actions}: MovePanelProps){
 
 /* Wins and draws across rematches, shown once a game has finished */
 function SeriesScore({isShort = false}: {isShort?: boolean}){
-    const [first, second] = series.map(score => `${Math.floor(score) || (score % 1 ? "" : 0)}${score % 1 ? "½" : ""}`);
     if (series[0] + series[1] === 0) return null;
     const [firstName, secondName] = chessContext.isMultiplayer ? ["You", "Opponent"] : ["White", "Black"];
     return <p className="whitespace-nowrap text-xs text-slate-400">
-        {firstName} <span className="text-sm font-bold text-white">{first} – {second}</span>{!isShort && ` ${secondName}`}
+        {firstName} <span className="text-sm font-bold text-white">{series[0]} – {series[1]}</span>{!isShort && ` ${secondName}`}
     </p>
 }
 
@@ -767,13 +970,66 @@ type GameActions = {
     drawOffer: "sent" | "received" | null,
     resign: () => void,
     draw: () => void,  // offers a draw online, or accepts one that was offered
-    declineDraw: () => void
+    declineDraw: () => void,
+    claimCountdown: number | null,  // seconds until a disconnected opponent's game can be claimed
+    claimWin: () => void
 }
-type GameResult = {reason: "resignation" | "agreement", winner?: string};
+type GameResult = {reason: "resignation" | "agreement" | "abandonment", winner?: string};
+
+/* Keeps this player's connected status up to date, and counts down while the opponent is disconnected.
+   Null while they're connected. The countdown restarts if either player's connection comes back */
+const CLAIM_WIN_AFTER = 60_000;
+function useClaimCountdown(): number | null {
+    const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+    useEffect(() => {
+        if (!chessContext.isMultiplayer) return;
+        const getConnectedPath = (isHost: boolean) => `${getRoomPath()}/playerInfo/${getSide(isHost)}Connected`;
+        const myConnectedRef = ref(database, getConnectedPath(chessContext.isHosting));
+        let isConnected = false;
+        let isOpponentConnected = true;
+        let interval: ReturnType<typeof setInterval> | undefined;
+        const restart = () => {
+            clearInterval(interval);
+            // while offline yourself, there's no telling whether the opponent is still there
+            if (!isConnected || isOpponentConnected) return setSecondsLeft(null);
+            const claimableAt = Date.now() + CLAIM_WIN_AFTER;
+            const tick = () => setSecondsLeft(Math.max(0, Math.ceil((claimableAt - Date.now()) / 1_000)));
+            tick();
+            interval = setInterval(tick, 250);
+        }
+        const stopConnection = Subscribe<boolean>(".info/connected", connected => {
+            isConnected = connected === true;
+            if (isConnected){
+                // the database forgets this once it's been used, so set it up on every reconnect
+                onDisconnect(myConnectedRef).set(false);
+                set(myConnectedRef, true);
+            }
+            restart();
+        });
+        // after switching networks, the old connection can take a minute to time out and report this player gone
+        const stopSelf = onValue(myConnectedRef, snapshot => {
+            if (isConnected && snapshot.val() === false) set(myConnectedRef, true);
+        });
+        const stopOpponent = Subscribe<boolean>(getConnectedPath(!chessContext.isHosting), connected => {
+            isOpponentConnected = connected !== false;
+            restart();
+        });
+        return () => {
+            clearInterval(interval);
+            stopConnection();
+            stopSelf();
+            stopOpponent();
+            // moving to another page of the site keeps the connection open, so it has to be reported here
+            set(myConnectedRef, false);
+        }
+    }, []);
+    return secondsLeft;
+}
 
 /* Resigning and agreeing to a draw. Null when neither is possible */
 function useGameActions(UIContext: UIContext): GameActions | null {
     const [drawOffer, setDrawOffer] = useState<string | null>(null);
+    const claimCountdown = useClaimCountdown();
 
     // follow the opponent's draw offers and either player ending the game
     useEffect(() => {
@@ -783,7 +1039,9 @@ function useGameActions(UIContext: UIContext): GameActions | null {
             thisGame.drawOffer = offer;
             setDrawOffer(offer);
         });
-        const stopResult = Subscribe<GameResult>(`${getGamePath()}/result`, result => {
+        const stopResult = Subscribe<GameResult>(`${getGamePath()}/result`, async result => {
+            // the final position has to be on the board first
+            await movesLoaded;
             if (result && !thisGame.isOver) applyResult(result, UIContext);
         });
         return () => {
@@ -800,7 +1058,9 @@ function useGameActions(UIContext: UIContext): GameActions | null {
         drawOffer: null,
         resign: () => applyResult({reason: "resignation", winner: getColorName(-turnToMove)}, UIContext),
         draw: () => applyResult({reason: "agreement"}, UIContext),
-        declineDraw: () => {}
+        declineDraw: () => {},
+        claimCountdown: null,
+        claimWin: () => {}
     }
     const myColor = getColorName(chessContext.color);
     const isReceived = drawOffer !== null && drawOffer !== myColor;
@@ -811,20 +1071,29 @@ function useGameActions(UIContext: UIContext): GameActions | null {
         drawOffer: isReceived ? "received" : (drawOffer ? "sent" : null),
         resign: () => publishResult({reason: "resignation", winner: getColorName(-chessContext.color)}),
         draw: () => isReceived ? publishResult({reason: "agreement"}) : SetOnce(`${getGamePath()}/drawOffer`, myColor),
-        declineDraw: () => REMOVE(`${getGamePath()}/drawOffer`)
+        declineDraw: () => REMOVE(`${getGamePath()}/drawOffer`),
+        claimCountdown,
+        claimWin: () => publishResult({reason: "abandonment", winner: myColor})
     }
 }
 
 function applyResult({reason, winner}: GameResult, UIContext: UIContext){
     if (reason === "agreement") endGame("Draw by agreement", null, UIContext);
-    else if (winner === "white") endGame("White wins by resignation", Color.WHITE, UIContext);
-    else endGame("Black wins by resignation", Color.BLACK, UIContext);
+    else if (winner === "white") endGame(`White wins by ${reason}`, Color.WHITE, UIContext);
+    else endGame(`Black wins by ${reason}`, Color.BLACK, UIContext);
 }
 
 /* Remounted after every move, which cancels an unanswered confirmation */
-function GameControls({resignLabel, drawOffer, resign, draw, declineDraw}: GameActions){
+function GameControls({resignLabel, drawOffer, resign, draw, declineDraw, claimCountdown, claimWin}: GameActions){
     const [confirming, setConfirming] = useState<"resign" | "draw" | null>(null);
     if (drawOffer === "received") return <ControlPrompt text="Draw offered" yes="Accept" no="Decline" onYes={draw} onNo={declineDraw}/>;
+    if (claimCountdown !== null) return <div className="flex flex-wrap items-center justify-end gap-2 text-xs font-bold landscape:justify-start">
+        <p role="status">Opponent disconnected</p>
+        <button onClick={claimWin} disabled={claimCountdown > 0}
+            className="rounded-lg bg-white px-2 py-1.5 text-slate-900 enabled:hover:cursor-pointer enabled:hover:bg-slate-200 disabled:opacity-50">
+            Claim win{claimCountdown > 0 && ` in ${claimCountdown}s`}
+        </button>
+    </div>;
     if (confirming) return <ControlPrompt text={confirming === "resign" ? resignLabel : "Agree to a draw?"} yes="Yes" no="No"
         onYes={confirming === "resign" ? resign : draw} onNo={() => setConfirming(null)}/>;
     return <div className="ml-auto flex items-center gap-2 landscape:max-md:ml-0">
@@ -870,6 +1139,10 @@ function useGameOver(isOver: boolean, result: string, setVersion: Setter<number>
     useEffect(() => {
         if (!isOver || !chessContext.isMultiplayer) return;
         let hasLeft = false;
+        // this player's own offer may be from before reloading the page
+        WaitFor(`${getGamePath()}/rematch/${getSide(chessContext.isHosting)}`).then(() => {
+            if (!hasLeft) setRematch(true);
+        });
         WaitFor(`${getGamePath()}/rematch/${getSide(!chessContext.isHosting)}`).then(() => {
             if (!hasLeft) setOpponentRematch(true);
         });
@@ -909,15 +1182,22 @@ function useGameOver(isOver: boolean, result: string, setVersion: Setter<number>
             UPDATE(`${getGamePath()}/rematch`, {[getSide(chessContext.isHosting)]: 1});
         },
         leave: () => {
-            // withdraw any rematch offer and let the opponent know
-            const side = getSide(chessContext.isHosting);
-            UPDATE(getRoomPath(), {
-                [`games/${gameNumber}/rematch/${side}`]: null,
-                [`left/${side}`]: 1
-            });
+            leaveRoom();
             setSelected("SelectGamemode");
         }
     }
+}
+
+/* Lets the opponent know, and resigns if the game is still going */
+function leaveRoom(){
+    sessionStorage.removeItem(ONLINE_GAME_KEY);
+    if (!game.isOver) SetOnce(`${getGamePath()}/result`, {reason: "resignation", winner: getColorName(-chessContext.color)});
+    const side = getSide(chessContext.isHosting);
+    UPDATE(getRoomPath(), {
+        // withdraw any rematch offer
+        [`games/${gameNumber}/rematch/${side}`]: null,
+        [`left/${side}`]: 1
+    });
 }
 
 function getSide(isHost: boolean){
@@ -934,12 +1214,15 @@ function getGamePath(){
 }
 
 /* Sits inside the move panel so the final position stays in full view */
-function GameOverPanel({result, buttonLabel, isWaiting, playAgain, leave}: GameOver){
+function GameOverPanel({result, buttonLabel, isWaiting, playAgain, leave, review}: GameOver & {review?: Review | null}){
     return <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
         className="w-full flex flex-wrap items-center justify-between gap-x-3 gap-y-2 landscape:flex-col landscape:items-stretch">
-        <div className="landscape:text-center">
-            <p role="status" className="text-base font-bold text-white">{result}</p>
-            <SeriesScore/>
+        <div className={review ? "flex w-full items-center justify-between gap-2 landscape:flex-col-reverse" : ""}>
+            <div className="landscape:text-center">
+                <p role="status" className="text-base leading-tight max-[360px]:text-sm max-[360px]:leading-tight font-bold text-white">{result}</p>
+                <SeriesScore/>
+            </div>
+            {review && <StepButtons {...review}/>}
         </div>
         <button onClick={playAgain} disabled={isWaiting}
             className="shrink-0 rounded-lg bg-white px-4 py-2 text-sm font-bold text-slate-900 transition-colors enabled:hover:cursor-pointer enabled:hover:bg-slate-200 disabled:opacity-50">
@@ -953,33 +1236,29 @@ function GameOverPanel({result, buttonLabel, isWaiting, playAgain, leave}: GameO
 }
 
 function PromotionWindow({UIContext}: {UIContext: UIContext}){
-    return <>
-    <div className="flex absolute flex-row justify-around items-center z-20
-        bg-opacity-70 bg-slate-600 w-full sm:w-1/2 h-[20%] top-[40%] left-0 sm:left-1/4 rounded-3xl border-black border-8">
-        <PromotionOption filename="whiteQueen" promotionPiece={Piece.WHITE_QUEEN} UIContext={UIContext}/>
-        <PromotionOption filename="whiteRook" promotionPiece={Piece.WHITE_ROOK} UIContext={UIContext}/>
-        <PromotionOption filename="whiteBishop" promotionPiece={Piece.WHITE_BISHOP} UIContext={UIContext}/>
-        <PromotionOption filename="blackKnight" promotionPiece={Piece.WHITE_KNIGHT} UIContext={UIContext}/>
+    return <div className="absolute inset-0 z-20 flex items-center justify-center">
+        <div className="flex gap-2 rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl sm:gap-3 sm:p-4">
+            <PromotionOption name="Queen" promotionPiece={Piece.WHITE_QUEEN} UIContext={UIContext}/>
+            <PromotionOption name="Rook" promotionPiece={Piece.WHITE_ROOK} UIContext={UIContext}/>
+            <PromotionOption name="Bishop" promotionPiece={Piece.WHITE_BISHOP} UIContext={UIContext}/>
+            <PromotionOption name="Knight" promotionPiece={Piece.WHITE_KNIGHT} UIContext={UIContext}/>
+        </div>
     </div>
-    </>
 }
 
-function PromotionOption({filename, promotionPiece, UIContext}: {filename: string, promotionPiece: number, UIContext: UIContext}){
+function PromotionOption({name, promotionPiece, UIContext}: {name: string, promotionPiece: number, UIContext: UIContext}){
     const promote = (): void => {
         promotionSelection = promotionPiece;
         UIContext.setShowPromotion(false);
     }
-    return <>
-        <img onClick={promote} 
-        src={`/chess/${filename}.png`}
-        alt={filename}
-        draggable={false}
-        className="bg-slate-200 rounded-2xl w-1/5 aspect-square hover:scale-102 shadow-2xl invert"/>
-    </>
+    return <button onClick={promote} aria-label={name}
+        className="w-16 sm:w-24 2xl:w-32 rounded-lg bg-slate-400 p-1 outline-none transition-colors hover:cursor-pointer hover:bg-slate-300 focus-visible:bg-slate-300">
+        <img src={`/chess/${getColorName(chessContext.color)}${name}.svg`} alt="" draggable={false} className="w-full"/>
+    </button>
 }
 
 function pickupPiece(rank: number, file: number, showPromotion: boolean, showRestart: boolean) {
-    if (showPromotion || showRestart || game.isOver) return;
+    if (showPromotion || showRestart || game.isOver || game.isLoading) return;
     // clear a premove if you click either its starting or ending square
     if (premove && (
         (premove.fromRank === rank && premove.fromFile === file) ||
@@ -1022,20 +1301,22 @@ async function releasePiece(rank: number, file: number, UIContext: UIContext){
     }
 }
 
-/* Plays a move and returns whether it ended the game */
-async function playMove(move: Move, UIContext: UIContext): Promise<boolean> {
+/* Plays a move and returns whether it ended the game.
+   Replayed moves already have their promotionSelection, so the player isn't asked for it again */
+async function playMove(move: Move, UIContext: UIContext, isReplay: boolean = false): Promise<boolean> {
     const thisGame = game;
     const isIrreversible = Math.abs(move.piece) === Piece.WHITE_PAWN || move.capturedPiece !== Piece.EMPTY;
+    // back to the current position, if either player was looking at an earlier one
+    viewPosition(null, UIContext);
     // must come first, since it depends on the position before the move
     move.notation = getNotation(move);
     move.play(setCastlingRights, setEnPassant);
     turnToMove *= -1;
-    // Store the move highlight
-    moveHighlights.push(move);
+    lastMove = move;
     /* Promote pawns to another piece of the user's choosing */
     if (Math.abs(move.piece) === Piece.WHITE_PAWN && (move.toRank == 0 || move.toRank == 7)) {
         // Turn on the promotion window and wait for a selection
-        if (Math.sign(move.piece) === chessContext.color) {
+        if (Math.sign(move.piece) === chessContext.color && !isReplay) {
             UIContext.setShowPromotion(true);
             await new Promise<void>((resolve) => {
                 const check = setInterval(() => {
@@ -1061,6 +1342,7 @@ async function playMove(move: Move, UIContext: UIContext): Promise<boolean> {
     const ending = getEnding();
     if (isChecked(turnToMove)) move.notation += ending?.winner ? "#" : "+";
     // Record the move
+    recordPosition(move);
     UIContext.setMoveHistory(hist => [...hist, move]);
     /* The move played ended the game */
     if (ending) endGame(ending.text, ending.winner, UIContext);
@@ -1352,6 +1634,8 @@ function findPiece(piece: number) {
 /* Database Communication */
 async function sendMove(move: Move){
     if (!chessContext.roomCode) throw new Error('Error sending move, room code is null');
+    // The game ended before a promotion piece was picked, so the move was never finished
+    if (Math.abs(move.piece) === Piece.WHITE_PAWN && (move.toRank === 0 || move.toRank === 7)) return;
     // Update the move to the DB
     const moveLabel = moveToAlgebraicNotation(move);
     await UPDATE(getGamePath(), {
@@ -1368,19 +1652,38 @@ async function sendMove(move: Move){
     promotionSelection = null;
 }
 
+type MoveRecord = {
+    playedBy: string,
+    move: string,
+    promotionSelection?: number
+};
+
+/* Catches the board up with the moves already played, which there are none of unless this player is rejoining */
+let movesLoaded: Promise<void> = Promise.resolve();
+async function replayMoves(UIContext: UIContext) {
+    const thisGame = game;
+    thisGame.isLoading = true;
+    const records = Object.values(await Load<MoveRecord[]>(`${getGamePath()}/moves`) ?? []);
+    for (const record of records){
+        // finished, or the player left the page
+        if (thisGame.isOver) break;
+        promotionSelection = record.promotionSelection ?? null;
+        await playMove(algebraicNotationToMove(record.move), UIContext, true);
+        moveNumber += 1;
+        promotionSelection = null;
+    }
+    thisGame.isLoading = false;
+}
+
 async function receiveMove(UIContext: UIContext) {
     const thisGame = game;
     promotionSelection = null;
     // Wait to receive the opponent's response
     const opponentMovePath = `${getGamePath()}/moves/${moveNumber}`;
-    const received = await WaitFor(opponentMovePath) as {
-        playedBy: string,
-        move: string,
-        promotionSelection: number | null,
-    };
+    const received = await WaitFor(opponentMovePath) as MoveRecord;
     if (thisGame.isOver) return;
     const receivedMove: Move = algebraicNotationToMove(received.move);
-    promotionSelection = received.promotionSelection;
+    promotionSelection = received.promotionSelection ?? null;
     // Play the move on the board
     if (await playMove(receivedMove, UIContext)) return;
     promotionSelection = null;
@@ -1529,8 +1832,13 @@ function isInBounds(rank: number, file: number) {
     return rank >= 0 && rank <= 7 && file >= 0 && file <= 7;
 }
 
+/* Black sees the board turned around, so both ranks and files are reversed.
+   These convert between squares and where they are on screen, in either direction */
 function getFlippedRank(rank: number) {
     return chessContext.color === Color.WHITE ? rank : 7 - rank;
+}
+function getFlippedFile(file: number) {
+    return chessContext.color === Color.WHITE ? file : 7 - file;
 }
 
 function getAlgebraicNotation(rank: number, file: number): string{
@@ -1585,80 +1893,158 @@ function algebraicNotationToMove(algNotation: string): Move {
     return new Move(fromRank, fromFile, toRank, toFile);
 }
 
+/* The square closest to `to` that's on the same rank, file or diagonal as `from`, whichever direction is nearest */
+function snapToLine(from: Square, to: Square): Square {
+    const ranks = to.rank - from.rank, files = to.file - from.file;
+    const longer = Math.max(Math.abs(ranks), Math.abs(files)), shorter = Math.min(Math.abs(ranks), Math.abs(files));
+    // under 22.5 degrees, it's closer to straight than to diagonal
+    if (shorter < longer * Math.tan(Math.PI / 8)){
+        return Math.abs(ranks) > Math.abs(files) ? {rank: to.rank, file: from.file} : {rank: from.rank, file: to.file};
+    }
+    const alongDiagonal = (length: number) => ({
+        rank: from.rank + length * Math.sign(ranks),
+        file: from.file + length * Math.sign(files)
+    });
+    // don't go past the edge of the board
+    let length = Math.round((longer + shorter) / 2);
+    while (!isInBounds(alongDiagonal(length).rank, alongDiagonal(length).file)) length--;
+    return alongDiagonal(length);
+}
+function isSquare({from, to}: Annotation): boolean {
+    return from.rank === to.rank && from.file === to.file;
+}
+/* Drawing the same thing again removes it */
+function toggleAnnotation(annotation: Annotation){
+    const isSame = ({from, to}: Annotation) => isSquare({from, to: annotation.from}) && isSquare({from: to, to: annotation.to});
+    const others = annotations.filter(existing => !isSame(existing));
+    annotations = others.length < annotations.length ? others : [...annotations, annotation];
+}
+
 /* Rendering */
+function isLightSquare({rank, file}: Square): boolean {
+    return (rank + file) % 2 === 0;
+}
+function fillSquare({rank, file}: Square, color: string) {
+    ctx.fillStyle = color;
+    ctx.fillRect(getFlippedFile(file) * TILE_SIZE, getFlippedRank(rank) * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+}
+function renderArrow({from, to}: Annotation) {
+    const getCenter = ({rank, file}: Square) => [(getFlippedFile(file) + 0.5) * TILE_SIZE, (getFlippedRank(rank) + 0.5) * TILE_SIZE];
+    const [fromX, fromY] = getCenter(from), [toX, toY] = getCenter(to);
+    const length = Math.hypot(toX - fromX, toY - fromY);
+    const start = 0.3 * TILE_SIZE, neck = length - 0.35 * TILE_SIZE;
+    const halfWidth = 0.09 * TILE_SIZE, halfHead = 0.24 * TILE_SIZE;
+    // draw it pointing right, as one shape so that the see-through parts don't overlap
+    ctx.save();
+    ctx.translate(fromX, fromY);
+    ctx.rotate(Math.atan2(toY - fromY, toX - fromX));
+    ctx.beginPath();
+    ctx.moveTo(start, -halfWidth);
+    ctx.lineTo(neck, -halfWidth);
+    ctx.lineTo(neck, -halfHead);
+    ctx.lineTo(length, 0);
+    ctx.lineTo(neck, halfHead);
+    ctx.lineTo(neck, halfWidth);
+    ctx.lineTo(start, halfWidth);
+    ctx.closePath();
+    ctx.fillStyle = ANNOTATION_COLOR;
+    ctx.fill();
+    ctx.restore();
+}
+
+/* The pieces that a move slides, and where from and to */
+function getSlides(move: Move): Annotation[] {
+    const {fromRank, fromFile, toRank, toFile} = move;
+    const slides = [{from: {rank: fromRank, file: fromFile}, to: {rank: toRank, file: toFile}}];
+    // the rook jumps over to the other side of the king
+    if (move.isCastle){
+        const isKingside = toFile > fromFile;
+        slides.push({from: {rank: fromRank, file: isKingside ? 7 : 0}, to: {rank: toRank, file: isKingside ? 5 : 3}});
+    }
+    return slides;
+}
+
 function render() {
     if (!ctx) throw new Error(`Couldn't find the canvas ctx on render() invokation`);
+    // Past positions only have their pieces and the move that led to them
+    const past = viewedPosition === null ? null : game.positions[viewedPosition];
+    // Sliding pieces are drawn over the board from before their move, so that a captured piece is there until it's reached
+    if (slide && (heldPiece.isHolding || performance.now() - slide.startTime >= SLIDE_TIME)) slide = null;
+    const slidingMove = slide && game.positions[slide.position].move;
+    const slides = slidingMove ? getSlides(slidingMove) : [];
+    const shownBoard = slide ? game.positions[slide.position - 1].board : past?.board ?? board;
+    const shownMove = past ? past.move : lastMove;
+    const shownPremove = past || slide ? null : premove;
     // Render the squares
-    let isWhite: boolean = (chessContext.color == Color.WHITE);
     for (let rank = 0; rank <= 7; rank++) {
-        isWhite = !isWhite;
         for (let file = 0; file <= 7; file++) {
-            // Render the square
-            ctx.fillStyle = isWhite ? LIGHT_SQUARE_COLOR : DARK_SQUARE_COLOR;
-            const x =  file * TILE_SIZE;
-            const y = getFlippedRank(rank) * TILE_SIZE;
-            ctx.fillRect(x, y, TILE_SIZE, TILE_SIZE);
-            isWhite = !isWhite;
+            fillSquare({rank, file}, isLightSquare({rank, file}) ? LIGHT_SQUARE_COLOR : DARK_SQUARE_COLOR);
         }
     }
-    // Render move highlights
-    for (const move of moveHighlights){
-        // Highlight Color
-        ctx.fillStyle = (Math.sign(move.piece) == Color.WHITE) ? LIGHT_HIGHLIGHT_COLOR : DARK_HIGHLIGHT_COLOR;
-        // Previous tile
-        ctx.fillRect(
-            move.fromFile * TILE_SIZE,
-            getFlippedRank(move.fromRank) * TILE_SIZE,
-            TILE_SIZE,
-            TILE_SIZE
-        );
-        // Moved to tile
-        ctx.fillRect(
-            move.toFile * TILE_SIZE,
-            getFlippedRank(move.toRank) * TILE_SIZE,
-            TILE_SIZE,
-            TILE_SIZE
+    // Highlight the last move
+    if (shownMove){
+        fillSquare({rank: shownMove.fromRank, file: shownMove.fromFile}, LAST_MOVE_COLOR);
+        fillSquare({rank: shownMove.toRank, file: shownMove.toFile}, LAST_MOVE_COLOR);
+    }
+    // Outline the squares highlighted by right clicking, so that arrows stand out on top of them
+    ctx.strokeStyle = ANNOTATION_COLOR;
+    ctx.lineWidth = 0.08 * TILE_SIZE;
+    for (const {from} of annotations.filter(isSquare)){
+        // lines are drawn centered, so inset by half to stay inside of the square
+        const inset = ctx.lineWidth / 2;
+        ctx.strokeRect(
+            getFlippedFile(from.file) * TILE_SIZE + inset,
+            getFlippedRank(from.rank) * TILE_SIZE + inset,
+            TILE_SIZE - 2 * inset,
+            TILE_SIZE - 2 * inset
         );
     }
     // Render static pieces
     for (let rank = 0; rank <= 7; rank++) {
         for (let file = 0; file <= 7; file++) {
-            const piece = board[rank][file];
+            const piece = shownBoard[rank][file];
             // Ignore empty squares
             if (piece === Piece.EMPTY) continue;
+            // Ignore sliding pieces
+            if (slides.some(({from}) => from.rank === rank && from.file === file)) continue;
             // Ignore the held piece
             if (heldPiece.isHolding && heldPiece.rank == rank && heldPiece.file == file) continue;
             const pieceImage = pieceImages.get(piece)
             if (!pieceImage) throw new Error(`Could not get chess piece image for piece=${piece}`);
             // Ignore the piece a premove would land on
-            if (premove && premove.toRank === rank && premove.toFile === file) continue;
+            if (shownPremove && shownPremove.toRank === rank && shownPremove.toFile === file) continue;
             // Render the piece (after playing a premove, if one exists)
-            if (!premove || premove.fromFile !== file || premove.fromRank !== rank){
+            if (!shownPremove || shownPremove.fromFile !== file || shownPremove.fromRank !== rank){
                 ctx.drawImage(
-                    pieceImage, file * TILE_SIZE, getFlippedRank(rank) * TILE_SIZE, TILE_SIZE, TILE_SIZE
+                    pieceImage, getFlippedFile(file) * TILE_SIZE, getFlippedRank(rank) * TILE_SIZE, TILE_SIZE, TILE_SIZE
                 );
             }
         }
     }
+    // Render sliding pieces
+    if (slide){
+        const time = (performance.now() - slide.startTime) / SLIDE_TIME;
+        // speeds up, then slows down
+        const eased = (1 - Math.cos(Math.PI * Math.min(1, time))) / 2;
+        const progress = slide.isUndo ? 1 - eased : eased;
+        const between = (start: number, end: number) => (start + (end - start) * progress) * TILE_SIZE;
+        for (const {from, to} of slides){
+            const pieceImage = pieceImages.get(shownBoard[from.rank][from.file]);
+            if (!pieceImage) continue;
+            ctx.drawImage(
+                pieceImage,
+                between(getFlippedFile(from.file), getFlippedFile(to.file)),
+                between(getFlippedRank(from.rank), getFlippedRank(to.rank)),
+                TILE_SIZE, TILE_SIZE
+            );
+        }
+    }
     // Render premove
-    if (premove){
-        ctx.fillStyle = PREMOVE_INDICATOR_COLOR;
-        // previous square
-        ctx.fillRect(
-            premove.fromFile * TILE_SIZE,
-            getFlippedRank(premove.fromRank) * TILE_SIZE,
-            TILE_SIZE,
-            TILE_SIZE
-        );
-        // to square
-        ctx.fillRect(
-            premove.toFile * TILE_SIZE,
-            getFlippedRank(premove.toRank) * TILE_SIZE,
-            TILE_SIZE,
-            TILE_SIZE
-        );
+    if (shownPremove){
+        fillSquare({rank: shownPremove.fromRank, file: shownPremove.fromFile}, PREMOVE_INDICATOR_COLOR);
+        fillSquare({rank: shownPremove.toRank, file: shownPremove.toFile}, PREMOVE_INDICATOR_COLOR);
         // piece image
-        const piece = board[premove.fromRank][premove.fromFile];
+        const piece = shownBoard[shownPremove.fromRank][shownPremove.fromFile];
         if (piece === Piece.EMPTY){
             console.log(`Premove piece is Piece.EMPTY`);
             return;
@@ -1666,40 +2052,42 @@ function render() {
         const pieceImage = pieceImages.get(piece);
         if (!pieceImage) throw new Error(`Could not get chess piece image for premove of piece=${piece}`);
         ctx.drawImage(
-            pieceImage, premove.toFile * TILE_SIZE, getFlippedRank(premove.toRank) * TILE_SIZE, TILE_SIZE, TILE_SIZE
+            pieceImage, getFlippedFile(shownPremove.toFile) * TILE_SIZE, getFlippedRank(shownPremove.toRank) * TILE_SIZE, TILE_SIZE, TILE_SIZE
         );
     }
-    // Render move indicators
-    if (moveIndicators !== null && moveIndicators.length !== 0){
-        ctx.fillStyle = MOVE_INDICATOR_COLOR;
-        // Draw a circular move indicator for each legal move available
-        for (const move of moveIndicators) {
-            const rank = move.toRank, file = move.toFile;
-            // ctx.beginPath();
-            // ctx.arc(
-            //     file*TILE_SIZE + TILE_SIZE/2,
-            //     getFlippedRank(rank)*TILE_SIZE + TILE_SIZE/2,
-            //     TILE_SIZE/12,
-            //     0,
-            //     2 * Math.PI
-            // );
-            // ctx.strokeStyle = MOVE_INDICATOR_COLOR;
-            // ctx.lineWidth = TILE_SIZE/6;
-            // ctx.stroke(); 
-            ctx.fillRect(file * TILE_SIZE, getFlippedRank(rank) * TILE_SIZE, TILE_SIZE, TILE_SIZE);
-            ctx.fill();
-        }
+    // Render move indicators: a dot on empty squares, or a ring around a piece
+    ctx.fillStyle = ctx.strokeStyle = MOVE_INDICATOR_COLOR;
+    ctx.lineWidth = 0.08 * TILE_SIZE;
+    for (const {toRank, toFile} of moveIndicators) {
+        const isOccupied = board[toRank][toFile] !== Piece.EMPTY;
+        ctx.beginPath();
+        ctx.arc(
+            (getFlippedFile(toFile) + 0.5) * TILE_SIZE,
+            (getFlippedRank(toRank) + 0.5) * TILE_SIZE,
+            (isOccupied ? 0.42 : 0.15) * TILE_SIZE,
+            0,
+            2 * Math.PI
+        );
+        if (isOccupied) ctx.stroke();
+        else ctx.fill();
     }
     // Render rank numbers down the left edge and file letters along the bottom
     const fontSize = Math.trunc(TILE_SIZE/5);
     ctx.font = `bold ${fontSize}px "Roboto Mono", sans-serif`;
+    const padding = 0.07 * TILE_SIZE;
     for (let i = 0; i <= 7; i++) {
-        const [file, rank] = getAlgebraicNotation(getFlippedRank(i), i);
+        const [file, rank] = getAlgebraicNotation(getFlippedRank(i), getFlippedFile(i));
         // each label uses the opposite square color
-        ctx.fillStyle = i % 2 === 0 ? LIGHT_SQUARE_COLOR : DARK_SQUARE_COLOR;
-        ctx.fillText(rank, 4, i * TILE_SIZE + fontSize);
-        ctx.fillStyle = i % 2 === 0 ? DARK_SQUARE_COLOR : LIGHT_SQUARE_COLOR;
-        ctx.fillText(file, (i + 1) * TILE_SIZE - ctx.measureText(file).width - 4, 8 * TILE_SIZE - 5);
+        const getLabelColor = (row: number, column: number) =>
+            isLightSquare({rank: getFlippedRank(row), file: getFlippedFile(column)}) ? DARK_SQUARE_COLOR : LIGHT_SQUARE_COLOR;
+        ctx.fillStyle = getLabelColor(i, 0);
+        ctx.fillText(rank, padding, i * TILE_SIZE + fontSize + 0.02 * TILE_SIZE);
+        ctx.fillStyle = getLabelColor(7, i);
+        ctx.fillText(file, (i + 1) * TILE_SIZE - ctx.measureText(file).width - padding, 8 * TILE_SIZE - padding);
+    }
+    // Render arrows, including the one being drawn
+    for (const annotation of drawing ? [...annotations, drawing] : annotations){
+        if (!isSquare(annotation)) renderArrow(annotation);
     }
     // Render the piece held
     if (heldPiece.isHolding) {

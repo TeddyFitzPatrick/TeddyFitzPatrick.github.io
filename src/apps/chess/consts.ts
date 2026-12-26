@@ -4,18 +4,18 @@ function loadImage(src: string) {
     return img;
 }
 export const pieceImages: Map<number, HTMLImageElement> = new Map([
-    [1, loadImage("/chess/whitePawn.png")],
-    [-1, loadImage("/chess/blackPawn.png")],
-    [2, loadImage("/chess/whiteKnight.png")],
-    [-2, loadImage("/chess/blackKnight.png")],
-    [3, loadImage("/chess/whiteBishop.png")],
-    [-3, loadImage("/chess/blackBishop.png")],
-    [4, loadImage("/chess/whiteRook.png")],
-    [-4, loadImage("/chess/blackRook.png")],
-    [5, loadImage("/chess/whiteQueen.png")],
-    [-5, loadImage("/chess/blackQueen.png")],
-    [6, loadImage("/chess/whiteKing.png")],
-    [-6, loadImage("/chess/blackKing.png")],
+    [1, loadImage("/chess/whitePawn.svg")],
+    [-1, loadImage("/chess/blackPawn.svg")],
+    [2, loadImage("/chess/whiteKnight.svg")],
+    [-2, loadImage("/chess/blackKnight.svg")],
+    [3, loadImage("/chess/whiteBishop.svg")],
+    [-3, loadImage("/chess/blackBishop.svg")],
+    [4, loadImage("/chess/whiteRook.svg")],
+    [-4, loadImage("/chess/blackRook.svg")],
+    [5, loadImage("/chess/whiteQueen.svg")],
+    [-5, loadImage("/chess/blackQueen.svg")],
+    [6, loadImage("/chess/whiteKing.svg")],
+    [-6, loadImage("/chess/blackKing.svg")],
 ]);
 export const pieceMovements: Record<number, Array<[number, number]>> = {
     2: [

@@ -40,6 +40,11 @@ export async function SetOnce(path: string, data: unknown) {
     return runTransaction(ref(database, path), current => current === null ? data : undefined, {applyLocally: false});
 }
 
+/* Read a value once. Unlike GET, waits for a connection rather than failing without one */
+export async function Load<T>(path: string): Promise<T | null> {
+    return new Promise(resolve => onValue(ref(database, path), snapshot => resolve(snapshot.val()), {onlyOnce: true}));
+}
+
 /* Call back with the current value (or null) and on every change. Returns a function to stop */
 export function Subscribe<T>(path: string, callback: (data: T | null) => void) {
     return onValue(ref(database, path), (snapshot: DataSnapshot) => callback(snapshot.val()));

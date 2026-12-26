@@ -20,7 +20,7 @@ export default function Projects(){
         },
         {
             location: "/chess",
-            url: "/chess/chess.png",
+            url: "/chess/board.png",
             desc: "CHESS",
             icons: ["ts", "react", "tw", "firebase"]
         },
