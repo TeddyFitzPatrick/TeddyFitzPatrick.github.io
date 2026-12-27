@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Bot, ChessKing, ChessKnight, ChessPawn, ChessQueen, ChevronLeft, ChevronRight, Flag, Globe, Handshake, Users, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Piece, Color } from "./consts.js";
+import { Piece, Color, pieceValues } from "./consts.js";
 import { pieceImages } from "./pieceImages.ts";
 import type { EngineMove, EngineRequest, Level } from "./engine.ts";
 import { Move } from "./move.js";
@@ -172,6 +172,7 @@ function applyDefaults(UIContext: UIContext){
     UIContext.setGameOverText(`...`);
     UIContext.setMoveHistory([]);
     resetBoard(UIContext);
+    UIContext.setBottomColor(chessContext.color);
     recordPosition(null);
     countPosition();
 }
@@ -537,6 +538,7 @@ type UIContext = {
     setGameOverText: Setter<string>,
     setMoveHistory: Setter<Move[]>,
     setViewed: Setter<number | null>,
+    setBottomColor: Setter<Color>,
 }
 function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelected: Setter<PageKey>}){
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -545,6 +547,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     const [gameOverText, setGameOverText] = useState<string>("...");
     const [moveHistory, setMoveHistory] = useState<Move[]>([]);
     const [viewed, setViewed] = useState<number | null>(null);
+    // whose side of the board is at the bottom, which local games change every turn
+    const [bottomColor, setBottomColor] = useState<Color>(chessContext.color);
     const UIContext: UIContext = {
         showPromotion,
         showRestart,
@@ -556,7 +560,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         setShowRestart,
         setGameOverText,
         setMoveHistory,
-        setViewed
+        setViewed,
+        setBottomColor
     }
     // testing move history navigation
     /*
@@ -591,13 +596,13 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
             const ctxOrNull = canvas.getContext("2d");
             if (!ctxOrNull) throw new Error(`Could not get 2D rendering context from canvas`);
             ctx = ctxOrNull
-            // Fill the screen, leaving room for the opening's name above or below the board,
+            // Fill the screen, leaving room for the captured pieces and the opening's name above and below the board,
             // and for the move panel: below it in portrait, or beside it in landscape
             const body = document.getElementById("body")!;
             const isPortrait = window.matchMedia("(orientation: portrait)").matches;
             const availableLength = isPortrait
-                ? Math.min(body.offsetWidth - 32, body.offsetHeight - (isLocalGame() ? 236 : 300))
-                : Math.min(body.offsetWidth - 304, body.offsetHeight - 64);
+                ? Math.min(body.offsetWidth - 32, body.offsetHeight - (isLocalGame() ? 284 : 348))
+                : Math.min(body.offsetWidth - 304, body.offsetHeight - 80);
             // whole pixels per square, so that their edges are sharp
             boardLength = 8 * Math.floor(availableLength / 8);
             // Fit the canvas and the chess squares to match the new window dimensions
@@ -835,7 +840,8 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
     }
 
     // as of the position on the board, which may be an earlier one
-    const opening = getOpening(game.positions.slice(0, (viewed ?? moveHistory.length) + 1).map(({board}) => board));
+    const shownPositions = game.positions.slice(0, (viewed ?? moveHistory.length) + 1);
+    const opening = getOpening(shownPositions.map(({board}) => board));
 
     // what leaving would cost, if anything
     let leaveWarning: string | null = null;
@@ -863,8 +869,16 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
                     onTouchMove={handleTouchMove}
                     onTouchEnd={handleTouchEnd}
                     />
-                {/* Above the board on mobile, below it on desktop */}
-                {opening && <p role="status" className="absolute right-0 bottom-full mb-0.5 md:landscape:top-full md:landscape:bottom-auto md:landscape:mt-0.5 md:landscape:mb-0 max-w-full truncate px-1 text-xs leading-5 md:landscape:text-sm md:landscape:leading-5 text-slate-300">{opening}</p>}
+                {/* The opening is above the board on mobile, below it on desktop.
+                    Against an opponent who isn't sharing the screen, only this player's captures are shown */}
+                <div className={`${CAPTION_ROW} bottom-full mb-0.5`}>
+                    <OpeningName opening={opening} className="md:landscape:hidden"/>
+                    {isLocalGame() && <Captures positions={shownPositions} color={-bottomColor}/>}
+                </div>
+                <div className={`${CAPTION_ROW} top-full mt-0.5`}>
+                    <OpeningName opening={opening} className="hidden md:landscape:block"/>
+                    <Captures positions={shownPositions} color={bottomColor} showsDeficit={!isLocalGame()}/>
+                </div>
             </div>
             <MobileMoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
             <MoveList moveHistory={moveHistory} viewed={viewed} review={review} gameOver={gameOver} actions={actions}/>
@@ -882,6 +896,47 @@ function Board({setVersion, setSelected}: {setVersion: Setter<number>, setSelect
         </DialogContent>
     </Dialog>
     </>
+}
+
+/* A thin line of text and icons along the board's edge, positioned absolutely so it never moves the board */
+const CAPTION_ROW = "absolute inset-x-0 flex h-7 items-center gap-3 px-1 text-xs leading-5 md:text-sm md:leading-5";
+
+function OpeningName({opening, className}: {opening: string | null | undefined, className: string}){
+    return opening && <p role="status" className={`min-w-0 truncate text-slate-300 ${className}`}>{opening}</p>;
+}
+
+/* The pieces that color has taken, and how far ahead they are in material.
+   Being behind is only shown on request, since the other player's captures would already say so */
+const PIECE_NAMES = ["", "pawn", "knight", "bishop", "rook", "queen"];
+function Captures({positions, color, showsDeficit = false}: {positions: Position[], color: number, showsDeficit?: boolean}){
+    const counts = [0, 0, 0, 0, 0, 0];
+    for (const {move} of positions){
+        if (!move || Math.sign(move.piece) !== color) continue;
+        const captured = move.isEnPassant ? Piece.WHITE_PAWN : Math.abs(move.capturedPiece);
+        if (captured !== Piece.EMPTY) counts[captured]++;
+    }
+    // counted from the board rather than the captures, so that it includes promotions
+    const advantage = color * (positions.at(-1)?.board.flat() ?? [])
+        .reduce((total, piece) => total + Math.sign(piece) * (pieceValues.get(Math.abs(piece)) ?? 0), 0);
+    const captured = counts.map((count, type) => ({count, type})).filter(({count}) => count > 0);
+    const shownAdvantage = advantage > 0 ? `+${advantage}` : (advantage < 0 && showsDeficit) ? `−${-advantage}` : null;
+    if (captured.length === 0 && !shownAdvantage) return null;
+
+    const label = [
+        `Captured by ${getColorName(color)}: ${captured.map(({count, type}) => `${count} ${PIECE_NAMES[type]}${count > 1 ? "s" : ""}`).join(", ") || "nothing"}`,
+        shownAdvantage && `material ${shownAdvantage}`
+    ].filter(Boolean).join("; ");
+    return <div role="img" aria-label={label} className="ml-auto flex shrink-0 items-center gap-2">
+        {shownAdvantage && <span className="text-sm md:text-base font-bold text-white">{shownAdvantage}</span>}
+        {captured.length > 0 && <div className="flex">
+            {captured.flatMap(({count, type}) => Array.from({length: count}, (_, i) => (
+                <img key={`${type}-${i}`} src={pieceImages.get(-color * type)!.src} alt="" draggable={false}
+                    // the images have empty space on their sides, most of all for pawns.
+                    // Black pieces are outlined, or they'd disappear into the background
+                    className={`size-5 md:size-7 ${i === 0 ? "" : type === Piece.WHITE_PAWN ? "-ml-2 md:-ml-3" : "-ml-0.5"} ${color === Color.WHITE ? "[filter:drop-shadow(0.5px_0_0_#94a3b8)_drop-shadow(-0.5px_0_0_#94a3b8)_drop-shadow(0_0.5px_0_#94a3b8)_drop-shadow(0_-0.5px_0_#94a3b8)]" : ""}`}/>
+            )))}
+        </div>}
+    </div>
 }
 
 function LeavePrompt({pressedEscape, warning, onStay, onLeave}: {pressedEscape: boolean, warning: string | null, onStay: () => void, onLeave: () => void}){
@@ -976,7 +1031,7 @@ function MobileMoveList({moveHistory, viewed, review, gameOver, actions}: MovePa
     const {first, end, total} = getShownTurns(moveHistory.length, Math.max(0, viewedMove), 2);
     const isWhiteTurn = moveHistory.length % 2 === 0;
 
-    return <div className="md:landscape:hidden absolute top-full left-0 mt-3 w-full flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm
+    return <div className="md:landscape:hidden absolute top-full left-0 mt-9 w-full flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm
         landscape:top-0 landscape:left-full landscape:mt-0 landscape:ml-3 landscape:w-max landscape:min-w-28 landscape:max-w-[calc((100vw-100vh)/2-0.5rem)] landscape:px-2 landscape:text-xs landscape:flex-col-reverse landscape:items-start">
         {gameOver ? <GameOverPanel {...gameOver} review={review}/> : <>
         <div className="text-slate-300">
@@ -1347,7 +1402,8 @@ async function releasePiece(rank: number, file: number, UIContext: UIContext){
     } 
     // Local (the board stays put once the game is over)
     else if (!gameOver) {
-        chessContext.color *= -1;
+        chessContext.color = -chessContext.color as Color;
+        UIContext.setBottomColor(chessContext.color);
     }
 }
 
@@ -1785,10 +1841,13 @@ function algebraicNotationToMove(algNotation: string): Move {
     return new Move(fromRank, fromFile, toRank, toFile);
 }
 
-/* The square closest to `to` that's on the same rank, file or diagonal as `from`, whichever direction is nearest */
+/* The square closest to `to` that's on the same rank, file or diagonal as `from`, whichever direction is nearest.
+   Arrows from a knight may also end where it could jump to */
 function snapToLine(from: Square, to: Square): Square {
     const ranks = to.rank - from.rank, files = to.file - from.file;
     const longer = Math.max(Math.abs(ranks), Math.abs(files)), shorter = Math.min(Math.abs(ranks), Math.abs(files));
+    const shownBoard = viewedPosition === null ? board : game.positions[viewedPosition].board;
+    if (longer === 2 && shorter === 1 && Math.abs(shownBoard[from.rank][from.file]) === Piece.WHITE_KNIGHT) return to;
     // under 22.5 degrees, it's closer to straight than to diagonal
     if (shorter < longer * Math.tan(Math.PI / 8)){
         return Math.abs(ranks) > Math.abs(files) ? {rank: to.rank, file: from.file} : {rank: from.rank, file: to.file};
